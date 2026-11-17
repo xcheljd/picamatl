@@ -66,6 +66,7 @@ mod deflate;
 mod encodings;
 mod fonts;
 mod forms;
+mod formslim;
 mod jbig2;
 mod jpeghuff;
 mod legacy;
@@ -188,6 +189,19 @@ pub mod fuzz_api {
     }
     pub fn replan(d: &[u8]) -> Option<(Vec<u8>, bool)> {
         crate::replan_content(d, d.len(), d.len(), true, crate::DeflateBackend::Zlib)
+    }
+    /// The Form XObject pass's operator lexer (src/formslim.rs). Panics if a
+    /// span it returns is out of bounds, out of order, or does not end in the
+    /// operator it names.
+    pub fn op_spans(d: &[u8]) {
+        if let Some(spans) = crate::formslim::op_spans(d) {
+            let mut end = 0;
+            for (span, op) in spans {
+                assert!(span.start >= end && span.end <= d.len() && span.start < span.end);
+                assert!(d[span.clone()].ends_with(&op));
+                end = span.end;
+            }
+        }
     }
     pub fn cffhint(d: &[u8], drop: bool) -> Option<Vec<u8>> {
         crate::cffhint::strip_hints(d, drop)
@@ -4346,6 +4360,11 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // saved with a classic xref table. Decided here, once, for the same
     // reason as `pdfa`: the claim must not be re-read mid-run.
     let pdfa1 = fonts::pdfa1_kept(&doc, options.strip_metadata);
+    // The Form XObject passes (src/formslim.rs) decide, also once and on the
+    // input, whether they may run at all: never on encrypted, signed or
+    // PDF/A-claiming documents, and the invisible-paint removal never where
+    // a knockout group or an XObject-invoking Type 3 glyph exists.
+    let form_gate = formslim::Gate::decide(&doc, input, pdfa);
 
     // Legacy-filter transcode (LZW / ASCII85 / ASCIIHex / RunLength chains →
     // one FlateDecode, src/legacy.rs), lossless. Non-image streams are
@@ -4369,6 +4388,15 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     let legacy_streams = legacy_plan(false);
     let transcoded = !legacy_images.is_empty() || !legacy_streams.is_empty();
     legacy::apply(&mut doc, legacy_streams);
+
+    // Remove paints that cannot change a pixel: a transparency-group form
+    // painted at alpha constant exactly 0 (src/formslim.rs has the spec
+    // argument and the declines). HERE — after the legacy transcode, so an
+    // LZW content stream is readable, and before the dedup passes, the
+    // content minifier and the placement walk, which then see the smaller
+    // content and never the orphaned forms. Counts as work: it is a real size
+    // win (2,167 of arxiv-attention's 2,555 heat-map cells).
+    let invisible_dropped = formslim::drop_invisible_group_paints(&mut doc, form_gate);
 
     // Collapse repeated images first: every downstream step (placement
     // collection, decode/resize/re-encode, and the final write) then sees one
@@ -4495,6 +4523,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         && !minified
         && !flattened
         && !transcoded
+        && !invisible_dropped
         && !gray_work;
 
     // The JPEG Huffman re-optimizer normally runs at the end of the pipeline,
@@ -4733,6 +4762,12 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         }
     }
 
+    // Drop Form XObject keys that only restate their default (`/Matrix
+    // [1 0 0 1 0 0]`, `/FormType 1`). Before the dedup fixpoint, so two forms
+    // that differed only in spelling a default merge in THIS run rather than
+    // the next one. Not counted as work: a serialization-level saving.
+    formslim::slim_form_dicts(&mut doc, form_gate);
+
     // Merge true duplicate objects (identical serialized bytes -> same
     // canonical id, references redirected, duplicates removed) — iterated to a
     // FIXPOINT, alternating the non-stream and stream passes. One generation
@@ -4752,6 +4787,13 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         if !merged_dicts && !merged_more_streams {
             break;
         }
+    }
+    // Share byte-identical direct `/Resources` dicts of forms through one
+    // indirect object. AFTER the fixpoint, so the dicts' references are
+    // already canonical (see `formslim::share_form_resources`); a shared dict
+    // equal to an existing object then merges in the fixpoint re-run.
+    if formslim::share_form_resources(&mut doc, form_gate) {
+        while dedup_objects(&mut doc) | dedup_streams(&mut doc) {}
     }
 
     // Drop orphaned objects, then Flate-compress any uncompressed content
