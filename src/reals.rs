@@ -636,7 +636,14 @@ fn equivalent(left: &Object, right: &Object) -> bool {
 /// the payload is handed to the inflater from `stream` onwards and the zlib
 /// stream ends where it ends. Anything that does not inflate is skipped.
 fn objstm_payloads(input: &[u8]) -> Vec<Vec<u8>> {
+    objstm_payloads_checked(input).0
+}
+
+/// [`objstm_payloads`], plus whether EVERY `/ObjStm` tag in the input led to
+/// a payload (false as soon as one could not be found or inflated).
+fn objstm_payloads_checked(input: &[u8]) -> (Vec<Vec<u8>>, bool) {
     let mut out = Vec::new();
+    let mut all_read = true;
     let mut from = 0;
     while let Some(tag_at) = find_sub(input, b"/ObjStm", from) {
         from = tag_at + 1;
@@ -644,39 +651,72 @@ fn objstm_payloads(input: &[u8]) -> Vec<Vec<u8>> {
         // bounding the backward search keeps this linear over the whole file
         // rather than quadratic in the number of object streams.
         let window = tag_at.saturating_sub(4096);
-        let Some(dict_start) = input
-            .get(window..tag_at)
-            .and_then(|head| head.windows(3).rposition(|w| w == b"obj"))
-            .map(|at| window + at)
-        else {
-            continue;
-        };
-        let Some(stream_at) = find_sub(input, b"stream", tag_at) else {
-            continue;
-        };
-        let Some(dict) = input.get(dict_start..stream_at) else {
-            continue;
-        };
-        if find_sub(dict, b"FlateDecode", 0).is_none()
-            || find_sub(dict, b"/DecodeParms", 0).is_some()
-        {
-            continue;
-        }
-        let mut at = stream_at + b"stream".len();
-        if input.get(at) == Some(&b'\r') {
-            at += 1;
-        }
-        if input.get(at) == Some(&b'\n') {
-            at += 1;
-        }
-        let Some(rest) = input.get(at..) else {
-            continue;
-        };
-        if let Some(payload) = inflate_capped(rest, MAX_REDEFLATE_BYTES) {
-            out.push(payload);
+        let payload = (|| {
+            let dict_start = input
+                .get(window..tag_at)
+                .and_then(|head| head.windows(3).rposition(|w| w == b"obj"))
+                .map(|at| window + at)?;
+            let stream_at = find_sub(input, b"stream", tag_at)?;
+            let dict = input.get(dict_start..stream_at)?;
+            if find_sub(dict, b"FlateDecode", 0).is_none()
+                || find_sub(dict, b"/DecodeParms", 0).is_some()
+            {
+                return None;
+            }
+            let mut at = stream_at + b"stream".len();
+            if input.get(at) == Some(&b'\r') {
+                at += 1;
+            }
+            if input.get(at) == Some(&b'\n') {
+                at += 1;
+            }
+            inflate_capped(input.get(at..)?, MAX_REDEFLATE_BYTES)
+        })();
+        match payload {
+            Some(payload) => out.push(payload),
+            None => all_read = false,
         }
     }
-    out
+    (out, all_read)
+}
+
+/// For each of `targets`: whether the raw input may hold a real literal that
+/// lopdf's `f32` loads as that target while its decimal value — what a viewer
+/// parsing doubles sees — differs (`1.00000001` loads as exactly 1.0). Every
+/// answer is yes when any object stream could not be read or a real-looking
+/// token does not parse: "unknown" answers yes. Callers that compare loaded
+/// numbers against a target (e.g. "this /Matrix is the identity") decline on
+/// yes.
+pub(crate) fn literals_may_collapse_to(input: &[u8], targets: &[f32]) -> Vec<bool> {
+    let mut hits = vec![false; targets.len()];
+    let mut unknown = false;
+    let mut note = |token: &[u8]| {
+        // Integers load as exact i64s; only reals pass through an f32.
+        if !token.contains(&b'.') {
+            return;
+        }
+        let parsed = std::str::from_utf8(token)
+            .ok()
+            .and_then(|t| Some((t.parse::<f64>().ok()?, t.parse::<f32>().ok()?)));
+        match parsed {
+            Some((wide, narrow)) if wide != f64::from(narrow) => {
+                for (hit, target) in hits.iter_mut().zip(targets) {
+                    *hit |= narrow == *target;
+                }
+            }
+            Some(_) => {}
+            None => unknown = true,
+        }
+    };
+    scan_reals(input, true, &mut note);
+    let (payloads, all_read) = objstm_payloads_checked(input);
+    for payload in &payloads {
+        scan_reals(payload, false, &mut note);
+    }
+    if unknown || !all_read {
+        hits.iter_mut().for_each(|h| *h = true);
+    }
+    hits
 }
 
 /// Call `on_real` with the text of every real-number token in `data`.
@@ -777,6 +817,29 @@ fn is_delimiter(byte: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapse_scan_flags_only_literals_that_merely_round_to_a_target() {
+        let scan = |body: &[u8]| literals_may_collapse_to(body, &[0.0, 1.0]);
+        assert_eq!(
+            scan(b"1 0 obj << /A 1.0 /B 0.0 /C 0.5 /D 1 >> endobj"),
+            [false, false]
+        );
+        assert_eq!(
+            scan(b"1 0 obj << /M [1.00000001 0 0 1 0 0] >> endobj"),
+            [false, true]
+        );
+        let tiny = b"1 0 obj << /ca 0.000000000000000000000000000000000000000000000001 >> endobj";
+        assert_eq!(scan(tiny), [true, false]);
+        // Reals inside a content stream payload are not object values.
+        assert_eq!(
+            scan(b"1 0 obj << >>\nstream\n1.00000001 w\nendstream endobj"),
+            [false, false]
+        );
+        // An object stream it cannot read: every answer is "maybe".
+        let unreadable = b"2 0 obj << /Type /ObjStm /N 1 /First 4 /Filter /LZWDecode >>\nstream\nxx\nendstream endobj";
+        assert_eq!(scan(unreadable), [true, true]);
+    }
     use lopdf::{dictionary, Object, Stream};
 
     /// The `f32` lopdf ends up holding for a literal. Spelling these out as
