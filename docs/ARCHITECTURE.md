@@ -51,6 +51,24 @@ Executed in this order; each pass reports whether it did work.
   the minifier below treat them as ordinary Flate streams; image XObjects
   are planned here but applied only after the image planners (Phase C), so
   the transcode never newly exposes an image to a resampling path.
+- `formslim::drop_invisible_group_paints` (`src/formslim.rs`) — always on:
+  deletes every `Do` of a transparency-group Form XObject painted at
+  nonstroking alpha constant exactly 0 (with Normal blend and no soft
+  mask), in page content and in form content, and drops the name from the
+  owner's `/XObject` dict when that dict is the owner's alone, so the form
+  is orphaned for `prune_objects()`. Pixel-identical by construction (a
+  group composites as one object at the `ca` of its `Do`, 11.6.6, and
+  source alpha 0 is the identity, 11.3.3); counts as work. The state at
+  each `Do` is tracked from a known start only: a page and a transparency
+  group start at alpha 1 / Normal / no mask, any other form starts unknown.
+  A form is removable only if its dict carries no `/Metadata`,
+  `/PieceInfo`, `/StructParent(s)`, `/OC`, `/Ref` or `/OPI` and its content
+  holds only path, clip, colour and graphics-state operators; the `Do`
+  must not sit in text or in marked content with an `/MCID`. Page content
+  is edited only when it is one stream referenced by that page alone. The
+  edit cuts byte spans (`formslim::op_spans`, cross-checked against
+  lopdf's strict parse) and re-parses the result to exactly the original
+  operations minus the removed ones.
 - `dedup_streams` — merge byte-identical stream objects (repeated logos/product
   shots). Run *before* image planning so a repeated image is decoded, resized,
   and deduped once.
@@ -119,9 +137,16 @@ work.
   plans, then the gray collapse (planned now, against the post-replacement
   pixels).
 - Fonts applied (subsets, Type1C merges, then the opt-in Type1C hint
-  strip); strips (accessibility / metadata / private-data) applied; then
-  `dedup_objects` + `dedup_streams` to a fixpoint (the dedup passes are
-  mutually-interfering, so they run both sides of the apply phase).
+  strip); strips (accessibility / metadata / private-data) applied;
+  `formslim::slim_form_dicts` drops `/Matrix [1 0 0 1 0 0]` and
+  `/FormType 1` from form dicts (Table 95 defaults; before the fixpoint, so
+  forms that differed only in spelling a default merge in the same run);
+  then `dedup_objects` + `dedup_streams` to a fixpoint (the dedup passes are
+  mutually-interfering, so they run both sides of the apply phase); then
+  `formslim::share_form_resources` stores byte-identical direct form
+  `/Resources` dicts once (after the fixpoint, so their references are
+  already canonical; the fixpoint re-runs when it changed anything). Neither
+  slimming pass counts as work.
 
 **Phase D — prune & serialize:**
 - `doc.prune_objects()` — drop now-orphaned objects (struct elems, stripped
@@ -183,8 +208,9 @@ document takes, in this order:
 `try_optimize`).** `pdfa` (`fonts::pdfa_declined`): any PDF/A claim the
 output will carry makes these passes decline: the legacy-filter transcode,
 form flattening, the content minifier, font subsetting, Type1 → Type1C
-conversion, Type1C merges and hint stripping, the JPEG Huffman re-table and
-the row-filter choice. The final re-deflate under `pdfa` re-deflates page
+conversion, Type1C merges and hint stripping, the JPEG Huffman re-table,
+the row-filter choice, and the three Form XObject passes of
+`src/formslim.rs`. The final re-deflate under `pdfa` re-deflates page
 content streams and nothing else. The JBIG2 re-store ignores `pdfa`. The
 passes that take no `pdfa` argument run on PDF/A files as on any other:
 the dedup passes, the image downsampling and requantization planners
@@ -218,6 +244,7 @@ Line counts are `wc -l` at `4e85845` and include each module's unit tests.
 | `src/serialize.rs` | ~1.9K | `save_document`: the header feature floor, both save paths + the xref-stream / `ObjStm` byte-level post-passes |
 | `src/bitonal.rs` | ~1.6K | Bitonal re-encodes: strict CCITT/Flate 1-bit decode, G4 and JBIG2 candidates, the never-larger choice |
 | `src/forms.rs` | ~1.3K | Form flattening |
+| `src/formslim.rs` | ~1.3K | Form XObject overhead: the alpha-0 group-paint removal, form-dict default slimming, shared form resources, and the content operator-span lexer (added after `4e85845`) |
 | `src/cffhint.rs` | ~1.1K | Type2 hint stripping |
 | `src/reals.rs` | ~1.1K | Real-literal splice-back |
 | `src/signatures.rs` | ~1.1K | Digital-signature detection (`SignatureInfo`/`SignatureKind` live here; re-exported from `lib.rs`) |
@@ -298,8 +325,10 @@ it is in `fuzz/README.md`). Thirteen targets:
   lopdf's classic writer runs on every input; also checks the trailer keys
   and the header version read back from the rewrite).
 - Focused, through `picamatl::fuzz_api` (the `fuzzing` feature):
-  `jpeghuff`, `type1`, `cff`, `cff_font`, `truetype`, `deflate`, `content`,
-  `lzw` (all four legacy decoders), `jbig2` (decode gate + encoder round
+  `jpeghuff`, `type1`, `cff`, `cff_font`, `truetype`, `deflate`, `content`
+  (the minifier's number lexer and re-plan, and the operator-span lexer of
+  `src/formslim.rs`, checked for in-bounds, ordered spans that end in their
+  operator), `lzw` (all four legacy decoders), `jbig2` (decode gate + encoder round
   trip) and `ccitt` (the strict G4 decoder, differential against the
   `fax`-based path, plus byte-aligned round trips).
 

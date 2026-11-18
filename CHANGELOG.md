@@ -162,6 +162,34 @@ No CLI flag or library item was removed.
 
 ### Changed
 
+- **Invisible transparency-group paints are removed, and Form XObject dicts
+  are slimmer.** A Form XObject that is a transparency group and is painted
+  while the fill alpha constant (`/ca`) is exactly 0 cannot change a pixel:
+  the group is composited as one object at that alpha (ISO 32000-1 11.6.6),
+  and a source alpha of 0 leaves the backdrop's colour and alpha as they
+  were (11.3.3). picamatl now deletes such a `Do`, and the form itself once
+  nothing else names it. It declines whenever that argument might not hold:
+  any knockout group in the document, a Type 3 glyph that invokes an
+  XObject, a non-Normal blend mode or a soft mask at the `Do`, a form that
+  holds anything besides paths, colours and graphics state (text, marked
+  content, images, nested XObjects, shadings), a `Do` inside marked content
+  with an `/MCID`, or a `/ca` literal that only rounds to 0. Separately,
+  `/Matrix [1 0 0 1 0 0]` and `/FormType 1` (both the spec default, Table
+  95) are dropped from form dicts, and byte-identical direct `/Resources`
+  dicts of forms are stored once. Form stream dicts cannot live in an
+  object stream, so each key or copy cost its full text. Encrypted, signed
+  and PDF/A-claiming documents are left exactly as before. On the 32-file
+  test set (17 corpus PDFs and 15 scans) default outputs shrink by
+  557,594 B (0.58%) and all-options outputs by 557,651 B: arxiv-attention,
+  whose attention heat maps paint 2,167 of their 2,555 cells at alpha 0,
+  by 554,531 B (1.47 MB to 914 KB, -37.8%; all options 984 KB to 430 KB,
+  -56.3%), arxiv-gpt4 by 2,761 B, four more files by 44 to 112 B. Every
+  page of the six changed files renders pixel-identical to main's output
+  in poppler, PDFium and Ghostscript at 100 and 300 dpi, and with
+  downsampling off (`--target-dpi 0`) pixel-identical to the original;
+  extracted text is unchanged. Inlining forms into the page was measured
+  and rejected: PDFium clips a form to its bounding box differently from an
+  inline clip path, so the pixels move (docs/hunts/form-overhead-notes.md).
 - **CCITT scans are re-stored as lossless JBIG2.** In a file picamatl
   rewrites, every CCITT image (G3 or G4) that decodes strictly is coded
   again as one JBIG2 generic region by picamatl's own encoder (the ITU-T

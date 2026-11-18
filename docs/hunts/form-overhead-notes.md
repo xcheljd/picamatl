@@ -115,8 +115,11 @@ candidate differs exactly where main's own output differs (main downsamples
 images on arxiv-diffusion, arxiv-gpt4, irs-1040gi, irs-w2 and
 wiki-cmyk-topic by design); on arxiv-attention, census-brief and
 xfa_filled_imm1344e, where main is pixel-identical to the original, so is
-every candidate. Exact lane (`--target-dpi 0`) vs the original:
-see the next section.
+every candidate. Exact lane (`--target-dpi 0`, no downsampling): every
+candidate except `inline_nogroup` is 0 px against the ORIGINAL (and against
+main's exact output) in all three renderers at both resolutions, on every
+file it changed; `inline_nogroup` again differs in PDFium only, by the same
+counts as on defaults.
 
 ## Stop bar
 
@@ -133,3 +136,47 @@ Other spec-default keys in top-level stream dicts of the main outputs:
 DecodeParms `/BitsPerComponent 8` 127 x (4,675 B), `/Colors 1` 104 x
 (936 B), group `/Type /Group` 58 x (638 B), `/Interpolate false` and
 `/ImageMask false` 0. Image dicts are outside this card.
+
+## Phase 2: what shipped (`src/formslim.rs`) and what it measured
+
+Built: `drop_alpha0` (`drop_invisible_group_paints`), `matrix` + `formtype`
+(`slim_form_dicts`) and `resdedupe` (`share_form_resources`). Not built:
+`type` (an optional identifier, not a default value), `inline_nogroup`
+(PDFium pixels move), `inline_group_a1` (nothing to inline).
+
+Gates decided once on the input (`formslim::Gate::decide`): encrypted,
+signed (any `detect_signatures` finding, which includes `/Perms /UR3`)
+and PDF/A-claiming documents get none of the three passes; the removal
+also needs no knockout group anywhere and no Type 3 glyph that invokes an
+XObject; the removal and the matrix/FormType slimming need the raw file to
+hold no real literal that lopdf's `f32` loads as exactly 0 (removal) or as
+0 or 1 (slimming) while its decimal value differs, and every object stream
+readable (`reals::literals_may_collapse_to`). irs-w2 carries a UR3
+usage-rights signature, so its forms are left as main writes them.
+
+32 files, NEW (branch head) vs main `f7160e1`:
+
+- defaults: main 95,971,881 B -> 95,414,287 B (-557,594, -0.58%)
+- all options (label kept): 86,492,700 -> 85,935,049 B (-557,651, -0.64%)
+- `--target-dpi 0`: 125,610,337 -> 125,052,730 B (-557,607)
+
+Changed files (defaults / all options): arxiv-attention -554,531 / -554,523
+(1,468,250 -> 913,719; 984,122 -> 429,599), arxiv-gpt4 -2,761 / -2,757,
+irs-1040gi -112 / -122, arxiv-diffusion -82 / -82, census-brief -64 / -65,
+wiki-cmyk-topic -44 / -102. The other 26 files are byte-identical to main in
+every lane, the five PDF/A files included.
+
+Checks on NEW: every output never larger than main or the input; second
+pass byte-identical on all 96 (file, lane) pairs; `stale.py` clean on all
+96; for the 18 changed pairs `pdftotext` identical to main and to the
+original and Ghostscript nullpage silent. Three-renderer pixel check of the
+18 changed pairs (every page, 100 and 300 dpi): 0 px against main's output
+everywhere; in the exact lane also 0 px against the original. Positive
+control re-run against the new output (one cell at ca 1/255 removed):
+poppler 185, PDFium 187, gs 204 px flagged. veraPDF on the five PDF/A files
+(original, main and new, defaults and all options): all 25 compliant, 0
+failed rules; new is byte-identical to main on all ten PDF/A outputs.
+
+arxiv-attention after the change: 388 cells remain (0 < ca <= 1), every
+one still a separate form; their remaining overhead is the price of the
+pixel-identity rule (merging them is the rounding-level change X rejected).
