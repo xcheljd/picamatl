@@ -11,10 +11,12 @@
 #   PICAMATL_BIN=./target/release/picamatl scripts/bench-full.sh
 #   PICAMATL_NO_FLATTEN=1 scripts/bench-full.sh   # kitchen sink minus --flatten-forms
 #
-# Requires: gs, python3 (for the matrix printer).
+# Requires: gs (pinned version, see scripts/require-gs.sh), python3 (for the matrix printer).
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/require-gs.sh
+. "$repo_root/scripts/require-gs.sh"
 bin="${PICAMATL_BIN:-$repo_root/target/release/picamatl}"
 out="$repo_root/target/scratch/matrix"
 mkdir -p "$out/lossless" "$out/lossy" "$out/kitchen" "$out/gs" "$out/gs-custom"

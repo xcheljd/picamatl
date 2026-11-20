@@ -41,6 +41,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/require-gs.sh
+. "$repo_root/scripts/require-gs.sh"
 in="${1:-$repo_root/fixtures/sample.pdf}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

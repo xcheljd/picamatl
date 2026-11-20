@@ -344,6 +344,10 @@ are not targets.
   `--flatten-forms` and `--deflate-backend zopfli` included); its "lossy"
   lane is that minus `--strip-accessibility` and `--flatten-forms`.
 - `scripts/bench-vs-gs.sh` — fixture vs Ghostscript.
+- All three Ghostscript scripts source `scripts/require-gs.sh`, which stops
+  unless `gs --version` is the pinned 10.08.0 (the version behind the README
+  numbers; 10.07.1 gave different sizes with the same commands). Override on
+  purpose with `PICAMATL_GS_VERSION=<version>`.
 - `scripts/forms-vs-gs.sh` and `scripts/forms-verify.py` — the form
   fixtures and the filled dynamic XFA form, and the page-render comparison
   against the original.

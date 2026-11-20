@@ -11,6 +11,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/require-gs.sh
+. "$repo_root/scripts/require-gs.sh"
 bin="${PICAMATL_BIN:-$repo_root/target/release/picamatl}"
 out="$repo_root/target/scratch/forms-vs-gs"
 mkdir -p "$out"
