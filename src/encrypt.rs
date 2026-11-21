@@ -698,16 +698,21 @@ fn replace_strings(
 /// Rewrite the top-level `/Length <old>` of a stream dictionary to `new`.
 /// The key must occur exactly once at depth 1, as a direct integer.
 fn replace_length(dict: &[u8], old: usize, new: usize) -> Option<Vec<u8>> {
+    // String spans are sorted and disjoint: step over each as it comes, so
+    // the scan stays linear however many strings the dictionary holds.
     let strings = string_tokens(dict)?;
-    let in_string = |at: usize| strings.iter().any(|&(s, e)| at >= s && at < e);
+    let mut next_string = strings.iter().peekable();
     let key = b"/Length ";
     let mut found = None;
     let mut depth = 0i32;
     let mut i = 0;
     while i < dict.len() {
-        if in_string(i) {
-            i += 1;
-            continue;
+        if let Some(&&(start, end)) = next_string.peek() {
+            if i == start {
+                i = end;
+                next_string.next();
+                continue;
+            }
         }
         if dict[i..].starts_with(b"<<") {
             depth += 1;
