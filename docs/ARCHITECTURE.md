@@ -41,6 +41,18 @@ picamatl. Every feature below is a special case of it.
 
 Executed in this order; each pass reports whether it did work.
 
+**Before anything — encryption (`src/encrypt.rs`), decided once on the
+input.** lopdf decrypts a document whose user password is empty while it
+loads it and removes `/Encrypt` from the trailer, so every pass below sees
+plaintext and `Document::is_encrypted()` is false. `encrypt::decide`
+returns `Plain` (not encrypted), `Decline` (still encrypted: a user
+password is needed, so nothing was loaded; or a variant the module does
+not cover) — the input comes back unchanged — or `Reencrypt(plan)`, which
+carries the input's `/Encrypt` dictionary (re-read from the input bytes,
+proven by deriving lopdf's file key from it again), file key and first
+`/ID` string. There are no per-pass encryption declines: the old
+`is_encrypted()` checks guarded ciphertext bytes and could never fire.
+
 **Phase A — coalescing (pre-plan):**
 - Legacy-filter transcode (`src/legacy.rs`) — always on: streams stored with
   `/LZWDecode`, `/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode` (or a
@@ -111,7 +123,7 @@ Executed in this order; each pass reports whether it did work.
   JBIG2 sources are CCITT images — plus Flate 1-bit images only when G4 is
   also on, because a G4 output is a CCITT source on the next run (the
   idempotence reason; the G4-vs-JBIG2 tie-break charges G4 its 80 B parms
-  overhead on both runs). Declined on encrypted documents. It is one of
+  overhead on both runs). It is one of
   the two lossless re-encodes exempt from the PDF/A decline (it ignores
   `pdfa`; the other is the page-content re-deflate in Phase D, and every
   other `pdfa`-gated pass still declines): the samples are identical, and
@@ -188,9 +200,11 @@ document takes, in this order:
   set: the higher of the input's header and the minimum version of every
   feature in the objects about to be written (Flate 1.2, JBIG2 1.4,
   JPX/Crypt 1.5, FontFile2 1.1, FontFile3 1.2 with Type1C 1.2 /
-  CIDFontType0C 1.3 / OpenType 1.6) and of the xref form the chosen path
-  writes (stream: 1.5). Never lowered; catalog `/Version` untouched; a
-  version that is not `<digits>.<digits>` is left alone.
+  CIDFontType0C 1.3 / OpenType 1.6), of the xref form the chosen path
+  writes (stream: 1.5) and, for a re-encrypted document, of the security
+  handler (RC4 R2 1.1, R3 1.4, V4 RC4 1.5, AES-128 1.6, AES-256 R6 1.7).
+  Never lowered; catalog `/Version` untouched; a version that is not
+  `<digits>.<digits>` is left alone.
 - `pack_object_streams` (default ON) → object streams behind an xref
   stream, a PDF 1.5 floor on output; opt out for pre-Acrobat-6 readers.
   Overridden for PDF/A-1 (below). Otherwise lopdf's plain writer, which
@@ -203,6 +217,20 @@ document takes, in this order:
   zopfli.
 - Compressed xref stream (PNG-Up-predicted when strictly smaller), applied
   last, after the passes that rewrite raw xref rows.
+
+Then, for `Reencrypt(plan)` only, `encrypt::reencrypt` encrypts the
+finished plaintext FILE, not the `Document`: lopdf's own encrypted save
+writes no object streams and re-serializes every object (undoing the
+real-literal restoration). Each indirect object keeps its bytes except its
+string tokens and stream payload (and `/Length`), replaced by what lopdf's
+`encryption::encrypt_object` makes of the parsed object; an object stream
+is encrypted as one stream; the input's `/Encrypt` dictionary is written
+unencrypted outside every object stream (it takes the number of the old
+xref stream); the cross-reference section is rebuilt and re-compressed.
+Proof: lopdf loads the result with the empty password, and the parameters
+and file key must be the input's, every object must equal the plaintext
+file's, and every xref row must land on its `<id> <gen> obj` header.
+Anything short of that returns the input unchanged.
 
 **PDF/A decisions (both made once, on the input, at the top of
 `try_optimize`).** `pdfa` (`fonts::pdfa_declined`): any PDF/A claim the
@@ -242,6 +270,7 @@ Line counts are `wc -l` at `4e85845` and include each module's unit tests.
 | `src/type1.rs` | ~2.1K | Type1 interpreter |
 | `src/jpeghuff.rs` | ~1.9K | Lossless Huffman-table re-encoder |
 | `src/serialize.rs` | ~1.9K | `save_document`: the header feature floor, both save paths + the xref-stream / `ObjStm` byte-level post-passes |
+| `src/encrypt.rs` | ~1.2K | Encrypted inputs: the once-per-input decision, the input's `/Encrypt` dictionary, re-encryption of the finished file and its decode-back proof (added after `4e85845`) |
 | `src/bitonal.rs` | ~1.6K | Bitonal re-encodes: strict CCITT/Flate 1-bit decode, G4 and JBIG2 candidates, the never-larger choice |
 | `src/forms.rs` | ~1.3K | Form flattening |
 | `src/formslim.rs` | ~1.3K | Form XObject overhead: the alpha-0 group-paint removal, form-dict default slimming, shared form resources, and the content operator-span lexer (added after `4e85845`) |

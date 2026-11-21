@@ -863,6 +863,14 @@ pub fn optimize(input: &[u8]) -> Vec<u8> {
 /// `crafted_pdf_panic_is_caught_not_unwound`, `degenerate_inputs_do_not_panic`,
 /// and `invalid_pdf_falls_back_to_original` pin the three failure shapes
 /// (panic, degenerate input, parse error); do not remove them.
+///
+/// # Encrypted input
+///
+/// The output of an encrypted input is encrypted exactly as the input was
+/// (its own `/Encrypt` dictionary, file key and `/ID`, so the same
+/// permissions), or it is the input unchanged: when the input needs a user
+/// password to open, or uses an encryption variant picamatl does not
+/// re-apply and prove. It is never returned unencrypted.
 pub fn optimize_with_options(input: &[u8], options: OptimizeOptions) -> Vec<u8> {
     optimize_with_report(input, options).0
 }

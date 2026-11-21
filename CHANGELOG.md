@@ -21,6 +21,31 @@ No CLI flag or library item was removed.
 
 ### Fixed
 
+- **Encrypted PDFs stay encrypted.** A PDF encrypted with an empty user
+  password (permissions-only encryption: it opens without a password, but
+  copying, changing or printing may be restricted) came out of picamatl
+  **unencrypted**: lopdf decrypts such a file while loading it, and the
+  plain save wrote the result in the clear, so the permissions were gone.
+  Every earlier version did this, the released 0.4.4 included (checked
+  against qpdf-encrypted RC4-40, RC4-128, AES-128 and AES-256 files:
+  "Encrypted: no" after optimization). `corpus/adobe-spec.pdf` (RC4,
+  40-bit, copying and changes not allowed) was one of them. The output is
+  now encrypted with the input's own `/Encrypt` dictionary and file key:
+  same algorithm, key length, revision, permissions, owner and user
+  entries, `/EncryptMetadata` and `/ID`, so it opens and is restricted
+  exactly as the input was. Covered: the standard security handler with
+  RC4 (40 to 128 bits, revisions 2 and 3), revision 4 with one RC4 or
+  AES-128 crypt filter, and revision 6 (AES-256). Object streams are kept.
+  Before it is returned the output is decrypted again and must match
+  object for object; anything else, any other encryption variant, and a
+  document whose `/EncryptMetadata false` leaves page-level XMP in a form
+  picamatl cannot decrypt correctly come back unchanged, never
+  unencrypted. A file that needs a user password to open is returned
+  unchanged, as before. The cost is the encryption itself: 224 bytes on
+  adobe-spec (6,860,106 -> 6,860,330 bytes on defaults), 16 to 32 bytes
+  per string and stream under AES. AES output is not byte-reproducible
+  across runs (lopdf draws a random IV per string and stream); a second
+  pass over an output still returns it unchanged.
 - **PDF/A-1 files stay valid PDF/A-1.** ISO 19005-1 forbids cross-reference
   streams (6.1.4) and a filtered catalog `/Metadata` stream (6.7.2). The
   default output packed objects into object streams behind an xref stream

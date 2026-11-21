@@ -737,8 +737,8 @@ decodes back to exactly the same samples. `/Decode`, `/ColorSpace` and
 needs a JBIG2-capable reader (PDF 1.4); `--no-jbig2-bitonal-images` keeps
 CCITT images as stored. `--recompress-bitonal-images` (opt-in since 0.4.0)
 adds a CCITT G4 candidate and extends the re-store to 1-bit images stored as
-Flate; the smaller lossless candidate wins. The JBIG2 re-store skips
-encrypted documents. **`JPXDecode` (JPEG 2000)** streams are converted to `DCTDecode`
+Flate; the smaller lossless candidate wins. The JBIG2 re-store also runs on
+encrypted documents, which stay encrypted. **`JPXDecode` (JPEG 2000)** streams are converted to `DCTDecode`
 under `--allow-lossy`, via a pure-Rust decoder; any header or decode failure
 leaves the stream byte-identical.
 
@@ -781,7 +781,8 @@ rewrites content-stream text bytes:
   font, untouched.
 
 Any parse uncertainty anywhere disables subsetting for the affected font or
-the whole document; PDF/A-declared and encrypted documents are skipped.
+the whole document; PDF/A-declared documents are skipped, and encrypted ones
+are subset like any other and stay encrypted.
 
 On fonts, two limitations are permanent by design, not roadmap gaps:
 **Type1 subsetting is out of scope** (CFF/Type1 rewriting is a different

@@ -40,8 +40,11 @@ that backs that claim:
    the one that produced the candidate.
 
 5. **Conservative decline.** Any parse uncertainty disables the affected
-   transformation. PDF/A-declared and encrypted documents are skipped
-   outright.
+   transformation. PDF/A-declared documents are skipped outright. An
+   encrypted document is optimized only when it opens without a password
+   and its encryption is one picamatl re-applies and proves (the output is
+   decrypted again and must match); otherwise it is returned unchanged. It
+   is never written out unencrypted.
 
 ## Known caveats
 
