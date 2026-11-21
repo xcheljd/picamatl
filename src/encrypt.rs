@@ -1102,6 +1102,23 @@ pub(crate) mod tests {
                 params(&input),
                 "{variant:?}: parameters must not move"
             );
+            // The header covers the security handler (ISO 32000-1 Table 20
+            // and 7.6.5: AES-128 is PDF 1.6; R6 is ISO 32000-2 or 1.7 with
+            // Adobe's extension).
+            let floor = match variant {
+                Variant::R2 => (1, 1),
+                Variant::V1R3 | Variant::R3Rc4_40 | Variant::R3Rc4_128 => (1, 4),
+                Variant::R4Rc4 => (1, 5),
+                Variant::R4Aes | Variant::R4AesClearMetadata => (1, 6),
+                Variant::R6 | Variant::R5 => (1, 7),
+            };
+            let header = std::str::from_utf8(&out[5..8]).unwrap();
+            let (major, minor) = header.split_once('.').unwrap();
+            let version: (u32, u32) = (major.parse().unwrap(), minor.parse().unwrap());
+            assert!(
+                version >= floor,
+                "{variant:?}: header {header} below {floor:?}"
+            );
             let permissions = Permissions::from_bits_retain(params(&out).unwrap().4);
             assert!(
                 !permissions.contains(Permissions::COPYABLE)
