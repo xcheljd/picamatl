@@ -35,3 +35,16 @@ filled field with no `/AP`) are the decline cases. `scripts/forms-verify.py`
 renders any two PDFs through Ghostscript and compares them page by page;
 `scripts/forms-census.py` reports what form machinery a PDF carries and what it
 costs.
+
+`encrypted/` holds five synthetic two-page PDFs encrypted by qpdf (12.3.2, via
+pikepdf), an independent producer for the encryption tests in
+`src/encrypt.rs`; regenerate them with
+`python -P scripts/make-encrypted-fixtures.py fixtures/encrypted` (`--all`
+writes the full 38-file variant matrix instead). Owner password `owner`.
+`r3-rc4-128-restricted.pdf` (RC4-128, R3, no copying or changes),
+`r4-aes-objstm.pdf` (AES-128, R4, object streams) and
+`r6-aes256-nometa-catonly-objstm.pdf` (AES-256, R6, `/EncryptMetadata false`
+with only the catalog XMP) have an empty user password and come back smaller
+and encrypted the same way. `r4-aes-userpw.pdf` (user password `secret`) and
+`r4-aes-nometa-pagemeta.pdf` (`/EncryptMetadata false` plus page-level XMP,
+which lopdf leaves undecrypted) come back unchanged.
