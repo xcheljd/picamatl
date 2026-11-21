@@ -74,8 +74,11 @@ variant passes; none needed fallback A for reader reasons.
   main (16-32 B per string and stream: IV and padding).
 - AES-256 R6: PASS.
 - adobe-spec (`/V 1/R 3`, 40-bit): first prototype declined it (V1 with R3
-  was not in the supported list); after adding it: 6,860,330 B, +224 B over
-  main's unencrypted 6,860,106 B. Reader matrix below.
+  was not in the supported list; R3 with V1 is what a 40-bit file denying
+  any revision-3 permission gets); after adding it: 6,860,330 B, +224 B over
+  main's unencrypted 6,860,106 B. Reader matrix below. A small V1/R3 file
+  (lopdf V2/R3/40 with the digit flipped; Algorithms 2 and 5 do not read /V)
+  opens in poppler, gs, PDFium, qpdf and pdf.js and passes the same matrix.
 
 ## Policy (decided once on the input, `encrypt::decide`)
 
@@ -106,3 +109,57 @@ Type1 conversion, Type1C merge), forms flatten (D1), formslim gate, legacy
 transcode, content minifier, JBIG2 re-store, JPEG Huffman, re-deflate,
 row-filter choice. They were removed; the one check left is `decide`.
 Signature and PDF/A declines are unchanged.
+
+## Proof for what ships (branch binary vs main cbf9843)
+
+32-file accuracy list, three lanes (d defaults, a = all options as in
+verify_branch.py, n = `--no-pack-object-streams`): 93 of 96 outputs
+byte-identical to main. The 3 that change are adobe-spec, the only encrypted
+file of the 32:
+
+- d: main 6,860,106 B (unencrypted), branch 6,860,330 B (+224 B).
+- a: main 5,315,038 B, branch 5,315,258 B (+220 B).
+- n: main 19,254,476 B, branch 19,255,193 B (+717 B; every object is written
+  individually there, and RC4 ciphertext in literal strings needs escapes).
+- Lane totals: d 95,414,287 -> 95,414,511; a 85,935,049 -> 85,935,269;
+  n 113,156,715 -> 113,157,432.
+
+Decrypted through qpdf, every object of each branch output equals main's
+(objcmp.py: dictionaries unparsed, stream payloads raw): adobe-spec d 118,000
+objects, a 9,073, n 118,000, 0 differing; the 22 re-encrypted fixtures, 0
+differing (control: two different fixtures differ in 20 of 21). So
+encryption is the only change, and adobe-spec's 19 pages that differ from the
+ORIGINAL under defaults are main's downsampling (same 19 in poppler, gs and
+PDFium; 97 gs / 117 PDFium under all options, also main's). With
+`--target-dpi 0` all 756 pages are pixel-identical to the ORIGINAL in
+poppler, gs and PDFium, and in pdf.js (0 warnings); text identical, qpdf
+clean, R3/V1/40-bit and P -28 kept, pass 2 byte-identical, stale keys clean.
+
+Fixture lanes (38 fixtures each): all options 22 PASS; all options plus
+`--strip-metadata` 22 PASS except the intended catalog XMP removal;
+`--no-pack-object-streams` 22 PASS (classic table; header 1.3 stays 1.3 for
+R2, 1.4 for R3); `--deflate-backend zopfli` 22 PASS. `--flatten-forms` and
+`--strip-private-data` on `fixtures/forms/filled-acroform.pdf` plus a
+`/PieceInfo`, encrypted by qpdf as R3 RC4, R4 AES and R6: flattened (no
+/AcroForm, widgets gone) and stripped, encryption and permissions kept,
+objects equal to main's output; poppler and gs pixel-identical to the
+ORIGINAL; PDFium differs on the one page in exactly the way main's
+flattening of the UNENCRYPTED fixture does (same render hash), so that is
+flattening, not encryption.
+
+Header floor: lopdf-written R3/40, V1/R3 and R4 RC4 seeds carry `%PDF-1.3`;
+the branch writes 1.4, 1.4 and 1.5 under `--no-pack-object-streams`, main
+1.3. A test pins the floor (fails with the floor removed: "R4Aes: header 1.5
+below (1, 6)").
+
+Released 0.4.4 (built from tag v0.4.4): R3 RC4-128, R4 AES-128 objstm, R6,
+R2 restricted fixtures all come out "Encrypted: no"; the user-password one
+byte-identical. Earlier versions removed this encryption too.
+
+Tests that fail with the fix hunk reverted (the decision in try_optimize
+replaced by `None`, EXIT 101, 6 of 9 fail): stays encrypted with its
+permissions, second pass identical, unsupported variants unchanged (R5, and
+`/EncryptMetadata false` with page XMP), opt-in passes keep the encryption,
+qpdf fixtures, formslim on an encrypted document. Passing on main as well:
+`user_password_input_is_returned_unchanged` (a pin: main already returns
+those unchanged) and the two tokenizer unit tests.
