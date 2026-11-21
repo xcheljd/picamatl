@@ -24,7 +24,8 @@
 //!   dicts of forms with one shared indirect dict (an indirect reference is
 //!   the object it names, 7.3.10).
 //!
-//! All three decline encrypted, signed and PDF/A-claiming documents, and
+//! All three decline signed and PDF/A-claiming documents (an encrypted
+//! input arrives decrypted and is re-encrypted on save, src/encrypt.rs), and
 //! every number they compare against 0 or 1 is guarded against lopdf's
 //! `f32` model (see [`Gate::decide`]).
 
@@ -89,8 +90,7 @@ impl Gate {
     /// literal — or any object stream the scan cannot read — turns off every
     /// decision that compares a number against 0 or 1.
     pub(crate) fn decide(doc: &Document, input: &[u8], pdfa: bool) -> Gate {
-        let base =
-            !doc.is_encrypted() && !pdfa && crate::signatures::detect_signatures(doc).is_empty();
+        let base = !pdfa && crate::signatures::detect_signatures(doc).is_empty();
         if !base {
             return Gate::default();
         }
@@ -934,6 +934,25 @@ mod tests {
             .unwrap();
         assert!(!xobjects.has(b"Fm0") && xobjects.has(b"Fm1"));
         // Idempotent: a second pass finds nothing more to remove.
+        let again = optimize_with_options(&out, OptimizeOptions::default());
+        assert_eq!(again, out);
+    }
+
+    #[test]
+    fn alpha_zero_group_paint_is_removed_from_an_encrypted_document() {
+        // The document is decrypted in memory, so the pass runs as on any
+        // other input, and the output keeps the input's encryption.
+        let plain = two_cells(|_| TWO_CELLS.to_vec());
+        let input =
+            crate::encrypt::tests::encrypt_pdf(&plain, crate::encrypt::tests::Variant::R4Aes, "");
+        let out = optimize_with_options(&input, OptimizeOptions::default());
+        assert_eq!(forms_in(&out), 1, "the alpha-0 cell's form must be gone");
+        assert_eq!(
+            crate::encrypt::tests::params(&out),
+            crate::encrypt::tests::params(&input),
+            "the output must keep the input's encryption"
+        );
+        assert!(!page_content(&out).windows(3).any(|w| w == b"Fm0"));
         let again = optimize_with_options(&out, OptimizeOptions::default());
         assert_eq!(again, out);
     }

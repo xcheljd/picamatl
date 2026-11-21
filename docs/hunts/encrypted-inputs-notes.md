@@ -8,7 +8,7 @@ lopdf 0.47 decrypts a document whose user password is empty while loading it
 dictionary from `objects`. Every `is_encrypted()` decline in picamatl was
 therefore dead for these files, and the plain save wrote them unencrypted.
 
-Fixtures: `fixtures/encrypted/generate.py --all` (qpdf 12.3.2 via pikepdf
+Fixtures: `scripts/make-encrypted-fixtures.py --all` (qpdf 12.3.2 via pikepdf
 10.12.0): one two-page document (six-decimal content the minifier shortens,
 an uncompressed RGB image, a Form XObject, strings with parentheses, a
 backslash and a CR, an annotation, an outline, a text field, catalog and

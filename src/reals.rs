@@ -614,7 +614,7 @@ fn is_container(object: &Object) -> bool {
         if stream.dict.has_type(b"ObjStm") || stream.dict.has_type(b"XRef"))
 }
 
-fn equivalent(left: &Object, right: &Object) -> bool {
+pub(crate) fn equivalent(left: &Object, right: &Object) -> bool {
     match (left, right) {
         (Object::Stream(l), Object::Stream(r)) => l.dict == r.dict && l.content == r.content,
         (Object::Array(l), Object::Array(r)) => {

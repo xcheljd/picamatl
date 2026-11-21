@@ -74,8 +74,9 @@ pub(crate) struct FlattenPlan {
 /// Plan the flattening, or return `None` to decline the document.
 pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
     // D1 — same posture as every other structural pass (`pdfa` is the
-    // per-run decision from `fonts::pdfa_declined`).
-    if doc.is_encrypted() || pdfa {
+    // per-run decision from `fonts::pdfa_declined`). An encrypted input
+    // arrives decrypted and is re-encrypted on save (src/encrypt.rs).
+    if pdfa {
         return None;
     }
     let catalog = doc.catalog().ok()?;

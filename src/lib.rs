@@ -64,6 +64,7 @@ mod classify;
 mod cmyk;
 mod deflate;
 mod encodings;
+mod encrypt;
 mod fonts;
 mod forms;
 mod formslim;
@@ -428,9 +429,9 @@ pub struct OptimizeOptions {
     /// rewritten, and `/W`, `/DW`, `/Widths`, `/Encoding`, and `/ToUnicode`
     /// stay untouched, so text extraction is bit-identical. Any parse
     /// uncertainty disables subsetting for the affected font or the whole
-    /// document — output is always valid. PDF/A-declared (unless
-    /// `strip_metadata` removes the claim) and encrypted documents are
-    /// skipped. Default: `true` (was `false` through 0.3.1;
+    /// document — output is always valid. PDF/A-declared documents (unless
+    /// `strip_metadata` removes the claim) are skipped. Default: `true`
+    /// (was `false` through 0.3.1;
     /// rendering-preserving and verified, so it joined the lossless
     /// defaults).
     pub subset_fonts: bool,
@@ -494,8 +495,8 @@ pub struct OptimizeOptions {
     /// other key keep their meaning, so the page renders pixel-identically.
     /// A stream is replaced only when the JBIG2 stream is strictly smaller
     /// AND picamatl's decoder reproduces the source samples exactly; images
-    /// already stored as JBIG2 are never touched. Declined on encrypted
-    /// documents; runs on documents claiming PDF/A (PDF/A-1 and PDF/A-2 both
+    /// already stored as JBIG2 are never touched. Runs on documents
+    /// claiming PDF/A (PDF/A-1 and PDF/A-2 both
     /// allow `/JBIG2Decode`). When [`recompress_bitonal_images`](Self::recompress_bitonal_images)
     /// is also on, Flate 1-bit images get the JBIG2 candidate too and the
     /// smaller of G4 and JBIG2 wins. Default: `true`.
@@ -4065,13 +4066,13 @@ fn replan_content(
 /// re-print longer as `0.1531`), which is exactly why every stream keeps its
 /// original bytes unless the rewrite wins.
 ///
-/// Declined wholesale for encrypted and PDF/A-declared documents: under a
-/// PDF/A claim the decoded content is never re-emitted (re-spelling `1.0` as
-/// `1` can push a PDF/A-2 real past the integer limit; see
+/// Declined wholesale for PDF/A-declared documents: under a PDF/A claim
+/// the decoded content is never re-emitted (re-spelling `1.0` as `1` can
+/// push a PDF/A-2 real past the integer limit; see
 /// docs/hunts/pdfa-content-redeflate-notes.md), and only
 /// `redeflate_flate_streams` may re-deflate the page content's payload.
 fn minify_content_streams(doc: &mut Document, backend: DeflateBackend, pdfa: bool) -> bool {
-    if doc.is_encrypted() || pdfa {
+    if pdfa {
         return false;
     }
     let refcounts = count_object_references(doc);
@@ -4322,6 +4323,21 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         Vec::new()
     };
 
+    // Encryption, decided ONCE here on the input (src/encrypt.rs). lopdf has
+    // already decrypted a document whose user password is empty, so from
+    // here on every pass sees plaintext; the finished output is re-encrypted
+    // with the input's own `/Encrypt` dictionary at the very end. A document
+    // lopdf could not decrypt (a user password is needed) or an encryption
+    // variant `encrypt::reencrypt` does not cover comes back unchanged —
+    // never as an unencrypted file. This is the only encryption check: the
+    // per-pass `is_encrypted()` declines it replaces could never fire, as
+    // lopdf removes `/Encrypt` from the trailer when it decrypts.
+    let encryption = match encrypt::decide(&doc, input) {
+        encrypt::Decision::Plain => None,
+        encrypt::Decision::Decline => return Ok((None, signatures)),
+        encrypt::Decision::Reencrypt(plan) => Some(plan),
+    };
+
     // Fail-safe: if any page's /Contents cannot be resolved to stream objects
     // lopdf actually LOADED, the parse lost content — seen in the wild with a
     // malformed /Length whose recovery scan swallowed the whole object.
@@ -4361,8 +4377,8 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // reason as `pdfa`: the claim must not be re-read mid-run.
     let pdfa1 = fonts::pdfa1_kept(&doc, options.strip_metadata);
     // The Form XObject passes (src/formslim.rs) decide, also once and on the
-    // input, whether they may run at all: never on encrypted, signed or
-    // PDF/A-claiming documents, and the invisible-paint removal never where
+    // input, whether they may run at all: never on signed or PDF/A-claiming
+    // documents, and the invisible-paint removal never where
     // a knockout group or an XObject-invoking Type 3 glyph exists.
     let form_gate = formslim::Gate::decide(&doc, input, pdfa);
 
@@ -4469,9 +4485,8 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // Plan lossless bitonal re-encodes — opt-in G4, default-on JBIG2
     // (read-only; empty when nothing qualified). No overlap with
     // `replacements`: the downsample paths require 8-bit samples or DCT
-    // payloads, the bitonal pass requires 1-bit ones. JBIG2 is declined on
-    // encrypted documents but, unlike every other `pdfa`-gated pass, runs on
-    // PDF/A claims: it re-stores the same samples under a filter PDF/A-1 and
+    // payloads, the bitonal pass requires 1-bit ones. JBIG2, unlike every
+    // other `pdfa`-gated pass, runs on PDF/A claims: it re-stores the same samples under a filter PDF/A-1 and
     // PDF/A-2 both allow, and veraPDF raises no new rule on the PDF/A scans
     // it rewrites (docs/hunts/pdfa-jbig2-notes.md). The G4 opt-in was never
     // PDF/A-gated.
@@ -4479,7 +4494,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         &doc,
         bitonal::BitonalTargets {
             g4: options.recompress_bitonal_images,
-            jbig2: options.jbig2_bitonal_images && !doc.is_encrypted(),
+            jbig2: options.jbig2_bitonal_images,
         },
     );
 
@@ -4848,7 +4863,17 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
 
     strip_stale_xref_trailer_keys(&mut doc);
 
-    save_document(&mut doc, options, &literals, pdfa1).map(|out| (Some(out), signatures))
+    let handler_floor = encryption.as_ref().map(|plan| plan.min_version);
+    let out = save_document(&mut doc, options, &literals, pdfa1, handler_floor)?;
+    match encryption {
+        None => Ok((Some(out), signatures)),
+        // The proof failed somewhere: the input comes back unchanged rather
+        // than as an unencrypted or unproven file.
+        Some(plan) => Ok((
+            encrypt::reencrypt(&out, &plan, options.deflate_backend),
+            signatures,
+        )),
+    }
 }
 
 /// Exempt the catalog `/Metadata` stream from `doc.compress()`, so a PDF/A-1
@@ -4973,7 +4998,7 @@ fn budget_batches<T>(mut items: Vec<T>, budget: usize, cost: impl Fn(&T) -> usiz
 /// path passes through untouched: CMYK/Separation payloads, and any image
 /// whose effective DPI is already at target.
 fn reoptimize_jpeg_streams(doc: &mut Document, pdfa: bool) -> bool {
-    if doc.is_encrypted() || pdfa {
+    if pdfa {
         return false;
     }
 
@@ -5032,7 +5057,6 @@ fn reoptimize_jpeg_streams(doc: &mut Document, pdfa: bool) -> bool {
 /// Idempotent: a second pass re-deflates already-level-9 output to the same
 /// size, which fails the strictly-smaller test and changes nothing.
 ///
-/// Declined wholesale for encrypted documents (stream bytes are ciphertext).
 /// On a PDF/A-declared document (`pdfa`) only page content streams — every
 /// stream a page names in `/Contents` — are re-deflated: same decoded bytes,
 /// same `/Filter` and `/DecodeParms`, and Flate is allowed by every PDF/A
@@ -5051,9 +5075,6 @@ fn redeflate_flate_streams(
     pdfa: bool,
     skip: &HashSet<ObjectId>,
 ) {
-    if doc.is_encrypted() {
-        return;
-    }
     // Under a PDF/A claim only page content streams are re-deflated: their
     // decoded bytes stay identical, `/Filter` and `/DecodeParms` stay as
     // they are, and Flate is allowed by every PDF/A part, so nothing a
@@ -5190,7 +5211,7 @@ struct Refilter {
 ///
 /// Returns the ids it rewrote; the final re-deflate skips them (their
 /// payload is already the backend's output for these rows). Declined
-/// wholesale for encrypted and PDF/A documents, like the re-deflate pass.
+/// wholesale for PDF/A documents.
 fn refilter_flate_images(
     doc: &mut Document,
     backend: DeflateBackend,
@@ -5221,7 +5242,7 @@ fn refilter_flate_images(
 /// The read-only planning half of [`refilter_flate_images`]: every planned
 /// re-encode, computed in memory-budgeted parallel batches.
 fn plan_refilters(doc: &Document, backend: DeflateBackend, pdfa: bool) -> Vec<Refilter> {
-    if doc.is_encrypted() || pdfa {
+    if pdfa {
         return Vec::new();
     }
     let is_image =

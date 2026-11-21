@@ -35,6 +35,7 @@ pub(crate) fn save_document(
     options: OptimizeOptions,
     literals: &reals::RealLiterals,
     pdfa1: bool,
+    handler_floor: Option<(u32, u32)>,
 ) -> Result<Vec<u8>, lopdf::Error> {
     let packed = options.pack_object_streams && !pdfa1;
     if pdfa1 {
@@ -45,7 +46,7 @@ pub(crate) fn save_document(
             doc.reference_table.cross_reference_type,
             XrefType::CrossReferenceStream
         );
-    raise_header_to_feature_floor(doc, xref_stream);
+    raise_header_to_feature_floor(doc, xref_stream, handler_floor);
     let out = if packed {
         pack_and_save(doc)?
     } else {
@@ -114,11 +115,15 @@ pub(crate) fn save_document(
 /// A PDF/A-1 document (classic table, no object streams) can reach at most
 /// 1.4 here unless the input already carried a PDF 1.5+ feature PDF/A-1
 /// forbids.
-fn raise_header_to_feature_floor(doc: &mut Document, xref_stream: bool) {
+fn raise_header_to_feature_floor(
+    doc: &mut Document,
+    xref_stream: bool,
+    handler_floor: Option<(u32, u32)>,
+) {
     let Some(declared) = parse_version(&doc.version) else {
         return;
     };
-    let floor = feature_floor(doc, xref_stream);
+    let floor = feature_floor(doc, xref_stream).max(handler_floor.unwrap_or((1, 0)));
     if floor > declared {
         doc.version = format!("{}.{}", floor.0, floor.1);
     }
@@ -261,7 +266,7 @@ fn strip_xref_stream_keys_from_classic_trailer(doc: &mut Document) {
 /// `endstream`, and a full inflate-back of the new payload). Any mismatch —
 /// including a classic cross-reference *table*, which has nothing to compress —
 /// returns the input unchanged.
-fn compress_xref_stream(out: Vec<u8>, backend: DeflateBackend) -> Vec<u8> {
+pub(crate) fn compress_xref_stream(out: Vec<u8>, backend: DeflateBackend) -> Vec<u8> {
     match try_compress_xref_stream(&out, backend) {
         Some(patched) => patched,
         None => out,
@@ -1862,7 +1867,7 @@ mod header_version_tests {
             ("1.2.3", false, "1.2.3"),
         ] {
             let mut doc = with_flate(from);
-            raise_header_to_feature_floor(&mut doc, xref_stream);
+            raise_header_to_feature_floor(&mut doc, xref_stream, None);
             assert_eq!(doc.version, to, "{from:?} xref_stream={xref_stream}");
         }
         assert_eq!(parse_version("1.4"), Some((1, 4)));

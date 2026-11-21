@@ -38,9 +38,10 @@
 //!   The group is sealed: every reference to the program and to each
 //!   descriptor must come from a font whose usage was attributed, else the
 //!   whole group is left untouched.
-//! - PDF/A-declared documents (`pdfaid` in the XMP metadata) and encrypted
-//!   documents are skipped entirely (C-M2 revisits PDF/A with `/CIDSet`
-//!   regeneration).
+//! - PDF/A-declared documents (`pdfaid` in the XMP metadata) are skipped
+//!   entirely (C-M2 revisits PDF/A with `/CIDSet` regeneration). An
+//!   encrypted input arrives here decrypted and is re-encrypted on save
+//!   (src/encrypt.rs), so it is planned like any other.
 //!
 //! Discovery walks every stream class with its own resource context, with
 //! bounded recursion and a path-based cycle guard. Fonts reachable from
@@ -161,7 +162,7 @@ pub(crate) fn plan_font_subsets(
     strip_hinting: bool,
     pdfa: bool,
 ) -> Vec<FontPlan> {
-    if doc.is_encrypted() || pdfa {
+    if pdfa {
         return Vec::new();
     }
 
@@ -248,7 +249,7 @@ struct T1cMember {
 /// Read-only; any global disqualifier or per-family doubt yields no plan for
 /// that family.
 pub(crate) fn plan_type1c_merges(doc: &Document, pdfa: bool) -> Vec<T1cMergePlan> {
-    if doc.is_encrypted() || pdfa {
+    if pdfa {
         return Vec::new();
     }
     let mut refcounts: HashMap<ObjectId, usize> = HashMap::new();
@@ -443,7 +444,7 @@ pub(crate) fn plan_type1c_merges(doc: &Document, pdfa: bool) -> Vec<T1cMergePlan
 /// program traces glyph-for-glyph identically to the original and is strictly
 /// smaller; anything else leaves that stream exactly as it was.
 pub(crate) fn strip_type1c_hints(doc: &mut Document, pdfa: bool) {
-    if doc.is_encrypted() || pdfa {
+    if pdfa {
         return;
     }
     let mut ids: Vec<ObjectId> = doc.objects.keys().copied().collect();
@@ -490,7 +491,7 @@ pub(crate) fn strip_type1c_hints(doc: &mut Document, pdfa: bool) {
 /// hints. Read-only; used only to answer "is there any work at all" for a
 /// document nothing else touches. Stops at the first program that strips.
 pub(crate) fn any_type1c_hint_work(doc: &Document, pdfa: bool) -> bool {
-    if doc.is_encrypted() || pdfa {
+    if pdfa {
         return false;
     }
     doc.objects.values().any(|obj| {

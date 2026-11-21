@@ -22,8 +22,8 @@
 //!   declines the stream.
 //! - Decode-back verified (the Flate payload re-inflates to the decoded
 //!   bytes) and strictly smaller counting the dictionary text it changes.
-//! - Encrypted and PDF/A-declared documents are declined wholesale, the same
-//!   posture as every other structural pass (unless `--strip-metadata`
+//! - PDF/A-declared documents are declined wholesale, the same posture as
+//!   every other structural pass (unless `--strip-metadata`
 //!   removes the PDF/A claim anyway; see `fonts::pdfa_declined`).
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
@@ -78,7 +78,7 @@ pub(crate) fn plan(
     pdfa: bool,
     limit: usize,
 ) -> Vec<Transcode> {
-    if doc.is_encrypted() || pdfa {
+    if pdfa {
         return Vec::new();
     }
     let mut plans = Vec::new();
