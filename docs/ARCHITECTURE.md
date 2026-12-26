@@ -229,8 +229,18 @@ unencrypted outside every object stream (it takes the number of the old
 xref stream); the cross-reference section is rebuilt and re-compressed.
 Proof: lopdf loads the result with the empty password, and the parameters
 and file key must be the input's, every object must equal the plaintext
-file's, and every xref row must land on its `<id> <gen> obj` header.
-Anything short of that returns the input unchanged.
+file's, every xref row must land on its `<id> <gen> obj` header or name the
+member its object stream holds at that index, and the catalog must be a
+top-level object. Anything short of that returns the input unchanged.
+
+**Rule: in an encrypted output the catalog (trailer `/Root`) is never in an
+object stream.** Apple's viewer shows blank pages otherwise (measured on an
+iPhone and an iPad, 2026-12-25); poppler, PDFium, Ghostscript, pdf.js and
+qpdf do not notice, so only the proof and a device test guard it. The
+errata to ISO 32000-2:2020 7.5.7 state the same rule. lopdf's packer has no
+setting for it, so `encrypt::lift_catalog` takes the catalog out of the
+finished plaintext file's object stream; everything else stays packed, and
+unencrypted outputs keep their catalog packed.
 
 **PDF/A decisions (both made once, on the input, at the top of
 `try_optimize`).** `pdfa` (`fonts::pdfa_declined`): any PDF/A claim the
@@ -270,7 +280,7 @@ Line counts are `wc -l` at `4e85845` and include each module's unit tests.
 | `src/type1.rs` | ~2.1K | Type1 interpreter |
 | `src/jpeghuff.rs` | ~1.9K | Lossless Huffman-table re-encoder |
 | `src/serialize.rs` | ~1.9K | `save_document`: the header feature floor, both save paths + the xref-stream / `ObjStm` byte-level post-passes |
-| `src/encrypt.rs` | ~1.2K | Encrypted inputs: the once-per-input decision, the input's `/Encrypt` dictionary, re-encryption of the finished file and its decode-back proof (added after `4e85845`) |
+| `src/encrypt.rs` | ~1.8K | Encrypted inputs: the once-per-input decision, the input's `/Encrypt` dictionary, re-encryption of the finished file (catalog lifted out of its object stream) and its decode-back proof (added after `4e85845`) |
 | `src/bitonal.rs` | ~1.6K | Bitonal re-encodes: strict CCITT/Flate 1-bit decode, G4 and JBIG2 candidates, the never-larger choice |
 | `src/forms.rs` | ~1.3K | Form flattening |
 | `src/formslim.rs` | ~1.3K | Form XObject overhead: the alpha-0 group-paint removal, form-dict default slimming, shared form resources, and the content operator-span lexer (added after `4e85845`) |

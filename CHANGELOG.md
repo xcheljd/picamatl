@@ -35,15 +35,19 @@ No CLI flag or library item was removed.
   entries, `/EncryptMetadata` and `/ID`, so it opens and is restricted
   exactly as the input was. Covered: the standard security handler with
   RC4 (40 to 128 bits, revisions 2 and 3), revision 4 with one RC4 or
-  AES-128 crypt filter, and revision 6 (AES-256). Object streams are kept.
+  AES-128 crypt filter, and revision 6 (AES-256). Object streams are kept,
+  except that the document catalog is written outside them: Apple's PDF
+  viewer (iPhone, iPad) shows blank pages for an encrypted file whose
+  catalog is inside one, and the errata to ISO 32000-2:2020 (7.5.7) forbid
+  it.
   Before it is returned the output is decrypted again and must match
   object for object; anything else, any other encryption variant, and a
   document whose `/EncryptMetadata false` leaves page-level XMP in a form
   picamatl cannot decrypt correctly come back unchanged, never
   unencrypted. A file that needs a user password to open is returned
-  unchanged, as before. The cost is the encryption itself: 224 bytes on
-  adobe-spec (6,860,106 -> 6,860,330 bytes on defaults), 16 to 32 bytes
-  per string and stream under AES. AES output is not byte-reproducible
+  unchanged, as before. The cost is the encryption itself plus the
+  separate catalog: 373 bytes on adobe-spec (6,860,106 -> 6,860,479 bytes
+  on defaults), 16 to 32 bytes per string and stream under AES. AES output is not byte-reproducible
   across runs (lopdf draws a random IV per string and stream); a second
   pass over an output still returns it unchanged.
 - **PDF/A-1 files stay valid PDF/A-1.** ISO 19005-1 forbids cross-reference

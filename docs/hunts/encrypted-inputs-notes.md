@@ -163,3 +163,69 @@ permissions, second pass identical, unsupported variants unchanged (R5, and
 qpdf fixtures, formslim on an encrypted document. Passing on main as well:
 `user_password_input_is_returned_unchanged` (a pin: main already returns
 those unchanged) and the two tokenizer unit tests.
+
+## The catalog stays out of object streams (card t_77e0e9f0)
+
+Found on X's iPhone and iPad (Apple PDFKit, 2026-12-25), after everything
+above had passed: the encrypted + packed outputs open as BLANK pages, RC4
+and AES alike. Unencrypted packed output and encrypted `--no-pack` output
+show fine. One-page variants with byte-identical streams, moving one object
+at a time:
+
+- in an object stream: Catalog, Info, Pages, Page (our layout): BLANK
+- the same plus an index entry for object 0: BLANK
+- Catalog, Info: BLANK
+- Info, Pages, Page: ok
+- Info: ok
+- nothing (xref stream kept): ok
+- qpdf's own encrypted object-stream file (catalog at top level): ok
+
+So the catalog alone decides. No local reader shows the difference; the
+matrix above passes on both layouts.
+
+What the standard says (only texts read for this card):
+
+- ISO 32000-1:2008 7.5.7 (`corpus/adobe-spec.pdf` is that document): not in
+  an object stream: streams; objects with a generation other than zero; the
+  encryption dictionary; the `/Length` of an object stream; and, in
+  linearized files, the catalog, the linearization dictionary and page
+  objects. Nothing about the catalog of an encrypted file.
+- PDF Association errata to ISO 32000-2:2020, clause 7
+  (https://pdf-issues.pdfa.org/32000-2-2020/clause07.html), 7.5.7: adds "The
+  document catalog (see 7.7.2 Document catalog dictionary) in an encrypted
+  document" to that list, plus "Any entry's value in an ObjStm dictionary
+  shall be either a direct object or an indirect uncompressed object"; 7.7.2
+  adds "For encrypted documents, the catalog dictionary shall not be in an
+  object stream". The base text of 32000-2 was not read.
+
+The other entries already held: streams and non-zero generations are never
+packed by lopdf, `/Encrypt` is written at top level, the object stream's own
+dictionary has direct values only, and picamatl does not linearize.
+
+Where: `encrypt::lift_catalog`, on the finished plaintext bytes, not in
+`serialize::pack_and_save`. lopdf's `can_be_compressed` packs every catalog
+unless the file is linearized and `SaveOptions` cannot change that, so
+keeping it out while packing means lying to the writer and patching its
+output, on the path unencrypted files take too. Lifting moves the member's
+bytes (restored real literals survive), rebuilds that one object stream, and
+is covered by the object-for-object proof. `proves_out` now also fails when
+the catalog is packed, and when a type 2 row's index names another member
+(lopdf ignores that index, so the object comparison could not see it).
+
+Measured, 5adb3c5 -> branch, 32 files x 3 lanes: 94 of 96 outputs byte
+identical. adobe-spec defaults 6,860,330 -> 6,860,479 B (+149), all options
+5,315,258 -> 5,315,315 B (+57), no-pack unchanged. Its 756 pages at 100 dpi:
+0 differ from the 5adb3c5 output in poppler, PDFium and Ghostscript. 38
+encrypted fixtures, defaults / zopfli / no-pack: 22 rewritten, all PASS
+against the ORIGINAL; 16 returned unchanged, as before.
+
+qpdf quirk: with a space at the end of the rebuilt offset table qpdf 12.3.2
+warns "input stream is complete but output may still be valid" on
+adobe-spec. The Flate data is intact (stream end reached, Adler-32 right, no
+trailing bytes, and the same bytes in an unencrypted PDF pass). Feeding it to
+zlib in 64 KiB pieces with a 64 KiB output buffer returns Z_BUF_ERROR at
+input offset 524,288, because input and output run out in the same call. The
+table ends in a newline instead (+5 B here), which avoids the coincidence on
+this file; any large encrypted stream can still meet it.
+
+APPLE RENDERING OF THE FIXED FILES IS NOT VERIFIED until X opens them.
