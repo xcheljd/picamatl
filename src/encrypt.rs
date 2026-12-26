@@ -503,6 +503,13 @@ fn lift_catalog(doc: &Document, backend: DeflateBackend) -> Option<Option<Lifted
     let rest = if members == 0 {
         None
     } else {
+        // The table ends in a newline, as in `reals::objstm_edits`; a space
+        // is as valid. With a space, qpdf 12.3.2 warns "input stream is
+        // complete but output may still be valid" on corpus/adobe-spec.pdf's
+        // first object stream, whose Flate data is intact: its 64 KiB input
+        // and output buffers happen to run out in the same inflate call.
+        new_header.pop();
+        new_header.push('\n');
         let mut dict = Dictionary::new();
         dict.set("Type", Object::Name(b"ObjStm".to_vec()));
         dict.set("N", members);
@@ -537,8 +544,9 @@ fn lift_catalog(doc: &Document, backend: DeflateBackend) -> Option<Option<Lifted
 /// An object stream's members: object number, offset.
 type OffsetTable = Vec<(u32, usize)>;
 
-/// The offset table of an object stream shaped the way this crate writes one (Flate, no predictor, no `/Extends`, first member at
-/// offset 0), and the bytes from `/First` on, which the offsets count from.
+/// The offset table of an object stream shaped the way this crate writes one
+/// (Flate, no predictor, no `/Extends`, first member at offset 0), and the
+/// bytes from `/First` on, which the offsets count from.
 fn read_object_stream(stream: &Stream) -> Option<(OffsetTable, Vec<u8>)> {
     let int = |key: &[u8]| usize::try_from(stream.dict.get(key).ok()?.as_i64().ok()?).ok();
     if !matches!(stream.dict.get(b"Filter"), Ok(Object::Name(n)) if n == b"FlateDecode")
