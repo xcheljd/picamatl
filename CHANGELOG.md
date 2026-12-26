@@ -358,8 +358,8 @@ No CLI flag or library item was removed.
   whose appearance stream is now built from integers so it stays in compact
   form under lopdf's new whole-number real printing.
 - **Documentation re-measured.** Every benchmark table and measured number
-  in the README was re-run on 2026-11-17 against `main` at `4e85845` with
-  Ghostscript 10.08.0 (they dated from 0.4.0). Claims the code had outgrown
+  in the README was re-run, last on 2026-12-25 against `main` at `8346c13`
+  with Ghostscript 10.08.1 (they dated from 0.4.0). Claims the code had outgrown
   are corrected: CCITT scans are now re-stored as lossless JBIG2 by
   default, so the README no longer says picamatl leaves JBIG2 alone in both
   directions, and `docs/ARCHITECTURE.md` lists exactly which passes run on

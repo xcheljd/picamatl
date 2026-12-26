@@ -114,7 +114,7 @@ full-resolution bitmap is never materialized), resized with Lanczos3, and
 re-encoded with [mozjpeg] (optimized Huffman + trellis quantization). At the
 default 130 DPI / quality 78 — a measured visual-lossless sweet spot for
 business documents — the two-page JPEG fixture below ends up with 18,885 bytes
-of image payload, against 40,164 bytes from Ghostscript 10.08.0 at mirrored
+of image payload, against 40,164 bytes from Ghostscript 10.08.1 at mirrored
 settings and the same pixel dimensions.
 
 Since 0.2.0, over-resolution **FlateDecode** raster images (screenshots,
@@ -366,8 +366,9 @@ every other message it emits; stdout carries only `--help` and `--version`.
 
 ## Measured results
 
-All numbers in this section were measured on 2026-11-17 with a release build
-of `main` at `4e85845` and Ghostscript 10.08.0; the commands are in
+All sizes in this section were measured on 2026-12-25 with a release build of
+`main` at `8346c13` and Ghostscript 10.08.1. Timings and picamatl's
+page-render comparisons date from 2026-11-17 (`4e85845`). The commands are in
 [`docs/hunts/docs-refresh-notes.md`](docs/hunts/docs-refresh-notes.md).
 
 On the committed synthetic fixture (`fixtures/sample.pdf`, four pages as of
@@ -389,7 +390,7 @@ still in git history at `54872f9`; Ghostscript at mirrored settings — 130 DPI,
 | --- | ---: | ---: |
 | input | 193,668 | 100% |
 | **picamatl** (strip, no packing) | **19,889** | **10.3%** |
-| Ghostscript pdfwrite | 43,725 | 22.6% |
+| Ghostscript pdfwrite | 43,724 | 22.6% |
 
 On a public real-world document —
 [NASA TM-20210010291](https://ntrs.nasa.gov/citations/20210010291), a 16.8 MB
@@ -414,7 +415,7 @@ without consent.
 | picamatl kitchen sink² | 2,945,043 | 17.5% | every opt-in flag, accessibility stripped |
 
 ¹ The `gs` lane of `scripts/bench-full.sh`. Ghostscript 10.07.1 gave
-3,054,642 bytes (18.2%) with the mirrored settings in August 2026; 10.08.0
+3,054,642 bytes (18.2%) with the mirrored settings in August 2026; 10.08.1
 does not reproduce that number.
 ² The kitchen lane of `scripts/bench-full.sh`, the flags of the
 consolidated table below.
@@ -479,7 +480,7 @@ packet set), rendered at 150 dpi and compared with the original page by page
 | picamatl defaults | 1,369,502 | 63.7% | interactive | 1 of 11¹ |
 | picamatl defaults + `--flatten-forms` | 229,153 | 10.7% | static | 1 of 11¹ |
 | picamatl kitchen sink + `--flatten-forms` | **124,220** | **5.8%** | static | 1 of 11² |
-| Ghostscript `/ebook` | 183,761 | 8.5% | removed | **11 of 11**, up to 0.56% of pixels |
+| Ghostscript `/ebook` | 183,762 | 8.5% | removed | **11 of 11**, up to 0.56% of pixels |
 
 ¹ Page 1 only (0.54% of its pixels), all inside the 300-ppi header image
 that defaults downsample to 130 ppi; the other ten pages are pixel-identical.
@@ -494,7 +495,7 @@ renders differently is the one image picamatl downsamples.
 `scripts/forms-vs-gs.sh` shows the contract earning its keep on a real filled
 dynamic XFA form (`xfa_filled_imm1344e.pdf`, a Canadian IMM 1344E from the
 pdf.js corpus): a static-flattening pipeline (Ghostscript `/ebook`) turns
-3,023,968 bytes into 4,157 bytes of *"Please wait…"* placeholder page and
+3,023,968 bytes into 4,158 bytes of *"Please wait…"* placeholder page and
 takes all **9,298 filled data nodes** with it. picamatl declines that
 document — and still shrinks it 88.7% losslessly (343,055 bytes), with every
 data node intact, because the XFA packets were stored undeflated.
@@ -507,10 +508,10 @@ flag is completely inert: byte-for-byte the same output with and without it.
 
 For calibration against Ghostscript's `/ebook` preset (which strips the
 structure tree and stores some images as JPEG): picamatl's lossless defaults
-total 38.4% of input over the sixteen-file corpus below against `/ebook`'s
+total 37.4% of input over the sixteen-file corpus below against `/ebook`'s
 40.6%, and are smaller on 7 of the 16 files. With the kitchen sink picamatl
 is smaller than `/ebook` on 12 of the 16; the exceptions are arxiv-attention
-(42.9% vs 9.7%), cmyk-jpeg (3.2% vs 2.2%) and the two dynamic XFA forms.
+(18.1% vs 9.7%), cmyk-jpeg (3.2% vs 2.2%) and the two dynamic XFA forms.
 Ghostscript's forced-lossy settings re-encode all lossless imagery
 (including line art), rewrite fonts, and strip the structure tree — trades
 picamatl makes only with consent.
@@ -518,21 +519,21 @@ picamatl makes only with consent.
 The differentiators are the CTM-aware placement analysis, the fail-safe
 contract, and the license.
 
-### Five-document public corpus — full matrix (2026-11-17, `main` at `4e85845`)
+### Five-document public corpus — full matrix (2026-12-25, `main` at `8346c13`)
 
 A five-file public corpus covering a 756-page technical spec, an arXiv paper,
 a 126-page IRS tax guide, an SSD framework document, and a tiny synthetic
-file. Ghostscript 10.08.0 at mirrored lossy settings (130 DPI, 1.15
+file. Ghostscript 10.08.1 at mirrored lossy settings (130 DPI, 1.15
 threshold, DCTEncode QFactor 0.4). All sizes are % of input; lower is better.
 picamatl rows are cumulative consent levels:
 
 | Pipeline | adobe-spec | arxiv | irs-1040gi | nist-ssdf | dummy | TOTAL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | input | 22,491,828 B | 2,233,053 B | 4,434,643 B | 739,891 B | 13,264 B | 29,912,679 B |
-| **picamatl lossless** (defaults) | 30.5% | 65.8% | 58.6% | 75.2% | 93.9% | **38.4%** |
-| picamatl `--allow-lossy` | 30.5% | 65.8% | 58.6% | 75.2% | 93.9% | 38.4% |
-| + `--strip-accessibility` | 23.8% | 65.8% | 38.0% | 69.9% | 93.9% | 30.2% |
-| kitchen sink¹ | 18.9% | 52.9% | 31.4% | 47.4% | 88.6% | **24.0%** |
+| **picamatl lossless** (defaults) | 30.5% | 40.9% | 58.6% | 75.2% | 93.9% | **36.6%** |
+| picamatl `--allow-lossy` | 30.5% | 40.9% | 58.6% | 75.2% | 93.9% | 36.6% |
+| + `--strip-accessibility` | 23.8% | 40.9% | 38.0% | 69.9% | 93.9% | 28.3% |
+| kitchen sink¹ | 18.9% | 28.1% | 31.3% | 47.4% | 88.6% | **22.2%** |
 | Ghostscript forced lossy² | 48.8% | 55.5% | 72.2% | 82.1% | 114.1% | 53.6% |
 
 ¹ `--allow-lossy --strip-accessibility --strip-metadata --convert-type1
@@ -547,23 +548,23 @@ Reading the matrix honestly:
 
 - **At full throttle picamatl is smaller on every file** and grows none. The
   kitchen-sink run costs far more CPU (zopfli is the bulk of it; adobe-spec
-  took about 115 s in this run against 3.9 s at defaults), a deliberate trade
+  took about 115 s on 2026-11-17 against 3.9 s at defaults), a deliberate trade
   under its own flag.
 - **On this corpus `--allow-lossy` alone is a no-op**: none of the five files
   contain qualifying lossless-Flate photographic images, so the row equals
   defaults by design — the flag only ever fires on content that matches its
   heuristic. The NASA report above shows what it does on photo-heavy input.
 - **At defaults picamatl is already smaller than the forced-lossy Ghostscript
-  lane on four of the five files.** The exception is arxiv-attention (65.8%
-  vs 55.5%), whose remaining bytes are mostly fonts and figure authoring data:
-  the kitchen sink takes it to 52.9%, and `--strip-private-data` (the
-  consolidated table) to 42.9%.
+  lane on all five files.** On arxiv-attention (40.9% vs 55.5%) the kitchen
+  sink goes on to 28.1%, and adding `--strip-private-data` (the consolidated
+  table) to 18.1%.
 - **Since the 0.4.4 release** the lossless defaults gained the legacy-filter
   re-store, palette-pair downsampling, the PNG row-filter choice, the
-  predicted cross-reference stream and the CCITT → JBIG2 re-store: the 0.4.4
-  binary takes these five files to 40.0% of input, `main` to 38.4%.
+  predicted cross-reference stream, the CCITT → JBIG2 re-store and the Form
+  XObject clean-up: the 0.4.4 binary takes these five files to 40.0% of
+  input, `main` to 36.6%.
 
-### Six-document expanded corpus — industry & edge-case sweep (2026-11-17)
+### Six-document expanded corpus — industry & edge-case sweep (2026-12-25)
 
 A second corpus targeting document classes absent from the first:
 academic preprint (arXiv 2303.08774), census statistical brief (government
@@ -575,13 +576,13 @@ footnotes as above:
 | Pipeline | arxiv-gpt4 | census | cmyk-jpeg | irs-w2 | nist-sp800 | wiki | TOTAL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | input | 5,245,564 B | 545,684 B | 374,080 B | 2,150,352 B | 1,480,377 B | 2,196,261 B | 11,992,318 B |
-| **picamatl lossless** (defaults) | 37.9% | 51.2% | 78.1% | 63.7% | 58.0% | 44.4% | **48.1%** |
-| picamatl `--allow-lossy` | 31.3% | 51.2% | 78.1% | 63.7% | 57.6% | 30.8% | 42.6% |
-| + `--strip-accessibility` | 31.3% | 43.2% | 78.1% | 60.6% | 53.1% | 25.9% | 40.3% |
-| kitchen sink¹ | 16.6% | 35.9% | 67.4% | 57.4% | 39.6% | 22.7% | **30.3%** |
+| **picamatl lossless** (defaults) | 37.9% | 51.2% | 78.1% | 63.7% | 58.0% | 44.4% | **48.0%** |
+| picamatl `--allow-lossy` | 31.2% | 51.2% | 78.1% | 63.7% | 57.6% | 30.8% | 42.6% |
+| + `--strip-accessibility` | 31.2% | 43.2% | 78.1% | 60.6% | 53.1% | 25.9% | 40.2% |
+| kitchen sink¹ | 16.5% | 35.9% | 67.4% | 57.4% | 39.6% | 22.7% | **30.3%** |
 | Ghostscript forced lossy² | 28.4% | 60.0% | 4.6% | 8.8% | 70.1% | 205.3%³ | 63.1% |
 
-³ Larger than the input with Ghostscript 10.08.0; 10.07.1 gave 37.1% with
+³ Larger than the input with Ghostscript 10.08.1; 10.07.1 gave 37.1% with
 the same command in August 2026.
 
 Findings from this sweep:
@@ -612,7 +613,7 @@ Findings from this sweep:
   bounding box. Full analysis and the cross-decoder verification are in
   [`docs/CMYK-JPEG.md`](docs/CMYK-JPEG.md).
 - **On the other four picamatl's kitchen sink is smaller:** arXiv preprint
-  (16.6% vs 28.4%), census brief (35.9% vs 60.0% — vector charts plus fonts
+  (16.5% vs 28.4%), census brief (35.9% vs 60.0% — vector charts plus fonts
   respond to subsetting and Type1→CFF conversion), NIST SP 800-63B (39.6% vs
   70.1%), and the Wikipedia render (22.7%; `--allow-lossy` alone takes it from
   44.4% to 30.8%; footnote 3 on the Ghostscript cell).
@@ -621,7 +622,7 @@ Findings from this sweep:
   provenance unless explicitly stripped, and preserves accessibility by
   default.
 
-### Sixteen-document consolidated matrix (2026-11-17, `main` at `4e85845`)
+### Sixteen-document consolidated matrix (2026-12-25, `main` at `8346c13`)
 
 The full corpus — both earlier sweeps plus the XFA fixtures added with
 `--flatten-forms`. Kitchen sink now includes `--strip-private-data`
@@ -630,44 +631,44 @@ The full corpus — both earlier sweeps plus the XFA fixtures added with
 | file | input | picamatl kitchen¹ | gs lossy² | winner |
 | --- | ---: | ---: | ---: | --- |
 | adobe-spec | 22,491,828 B | 18.9% | 48.8% | 🏆 picamatl |
-| arxiv-attention | 2,233,053 B | 42.9% | 55.5% | 🏆 picamatl |
+| arxiv-attention | 2,233,053 B | 18.1% | 55.5% | 🏆 picamatl |
 | dummy | 13,264 B | 88.6% | 114.1% | 🏆 picamatl |
-| irs-1040gi | 4,434,643 B | 31.4% | 72.2% | 🏆 picamatl |
+| irs-1040gi | 4,434,643 B | 31.3% | 72.2% | 🏆 picamatl |
 | nist-ssdf | 739,891 B | 47.4% | 82.1% | 🏆 picamatl |
 | arxiv-diffusion | 10,267,274 B | 16.2% | 27.1% | 🏆 picamatl |
-| arxiv-gpt4 | 5,245,564 B | 16.6% | 28.4% | 🏆 picamatl |
+| arxiv-gpt4 | 5,245,564 B | 16.5% | 28.4% | 🏆 picamatl |
 | census-brief | 545,684 B | 35.5% | 60.0% | 🏆 picamatl |
 | cmyk-jpeg | 374,080 B | 3.2% | 4.6% | 🏆 picamatl |
 | **irs-w2** | 2,150,352 B | **5.8%** | 8.8% | 🏆 picamatl |
 | nist-sp800-63b | 1,480,377 B | 39.6% | 70.1% | 🏆 picamatl |
 | pypdf-cmyk | 443,953 B | 94.2% | 101.1% | 🏆 picamatl |
-| wiki-cmyk-topic | 544,864 B | 42.5% | 494.4%⁴ | 🏆 picamatl |
+| wiki-cmyk-topic | 544,864 B | 42.4% | 494.4%⁴ | 🏆 picamatl |
 | wiki-pdf | 2,196,261 B | 22.7% | 205.3%⁴ | 🏆 picamatl |
 | xfa_filled (dynamic) | 3,023,968 B | 10.4% | 0.2%³ | not comparable³ |
 | xfa_issue14315 (dynamic) | 11,568 B | 52.6% | 28.8%³ | not comparable³ |
-| **TOTAL** | **56,196,624 B** | **21.1%** | 52.6%⁴ | 🏆 **picamatl** |
+| **TOTAL** | **56,196,624 B** | **20.2%** | 52.6%⁴ | 🏆 **picamatl** |
 
 ¹ `--allow-lossy --strip-accessibility --strip-metadata --strip-private-data
 --convert-type1 --strip-hinting --recompress-bitonal-images
 --collapse-gray-images --flatten-forms --deflate-backend zopfli` (the
 kitchen lane of `scripts/bench-full.sh`)
-² Ghostscript 10.08.0, mirrored settings (130 DPI / QFactor 0.4).
+² Ghostscript 10.08.1, mirrored settings (130 DPI / QFactor 0.4).
 ³ gs's number on dynamic XFA is a 4 KB "Please wait…" placeholder — the
 filled form data is destroyed. picamatl declines the XFA model (no static
 fallback), compresses everything else, and keeps the data, so the two
 results are not comparable.
-⁴ Ghostscript 10.08.0's output is larger than the input on the two
+⁴ Ghostscript 10.08.1's output is larger than the input on the two
 Chrome-printed Wikipedia files, and on wiki-pdf it prints "Cannot use
 DeviceIndependentColor for a Blending colour space" while writing it;
 10.07.1 gave 37.1% and 65.8% with the same
-command in August 2026. Without those two files the totals are 20.9%
+command in August 2026. Without those two files the totals are 19.8%
 (picamatl) and 41.8% (gs).
 
 Reading the consolidated matrix:
 
 - **Every non-dynamic-XFA file is a picamatl win.** Leaving out the two
-  files where Ghostscript 10.08.0's output grew (footnote 4), the total is
-  **20.9% of input vs gs's 41.8%**; with them it is 21.1% vs 52.6%, a gap
+  files where Ghostscript 10.08.1's output grew (footnote 4), the total is
+  **19.8% of input vs gs's 41.8%**; with them it is 20.2% vs 52.6%, a gap
   that flatters picamatl. picamatl also wins both of those files against
   10.07.1's August numbers. Form data and provenance are kept unless
   explicitly stripped.
@@ -697,7 +698,7 @@ Picamatl exists because shelling out to `gs` was evaluated and rejected:
 - **Little size upside on the measured corpus.** On the two-page JPEG
   fixture picamatl's re-encoded JPEG payload is less than half of
   Ghostscript's at the same pixel dimensions. Against Ghostscript's
-  forced-lossy settings, picamatl's lossless defaults are smaller on 9 of the
+  forced-lossy settings, picamatl's lossless defaults are smaller on 10 of the
   16 corpus files, and with matching consent (the kitchen sink) on every
   file except the two dynamic XFA forms, whose small Ghostscript outputs no
   longer contain the form. Against the `/ebook` preset the kitchen sink is

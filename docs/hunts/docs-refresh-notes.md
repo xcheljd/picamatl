@@ -127,3 +127,19 @@ wiki-pdf `--target-dpi 0` renders 0 of 28 pages differently.
 - The image-downsampling planners take no PDF/A argument, so they run on
   PDF/A-labelled files; ARCHITECTURE.md had said every re-encoding pass
   declines on them. The docs now list the gated passes exactly.
+
+## Refresh of 2026-12-25 (Ghostscript 10.08.1, `main` at `8346c13`)
+
+The machine moved from Ghostscript 10.08.0 to 10.08.1, so every size lane was
+re-run with the commands above and the pin in `scripts/require-gs.sh` moved.
+
+- Ghostscript: no percentage in any table changed. The largest change on one
+  file was 177 bytes (adobe-spec, `/ebook`).
+- picamatl: the cells that moved did so because of our own changes since
+  `4e85845` (Form XObject clean-up, encryption kept on adobe-spec), mostly on
+  arxiv-attention: 65.8% to 40.9% at defaults.
+- Ghostscript's image payload on the two-page fixture: 40,164 bytes.
+- Re-checked: Ghostscript `/ebook` on irs-w2 still differs on 11 of 11 pages,
+  worst 0.5636% of pixels.
+- Not re-run: timings and picamatl's own page-render comparisons, which the
+  README dates 2026-11-17.

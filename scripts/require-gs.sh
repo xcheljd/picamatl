@@ -9,7 +9,7 @@
 #   PICAMATL_GS_VERSION=10.09.0 scripts/bench-full.sh
 # and say which version produced any number you publish.
 
-picamatl_gs_pinned="${PICAMATL_GS_VERSION:-10.08.0}"
+picamatl_gs_pinned="${PICAMATL_GS_VERSION:-10.08.1}"
 
 if ! command -v gs >/dev/null 2>&1; then
   echo "error: Ghostscript (gs) is not on PATH; these benchmarks need version $picamatl_gs_pinned." >&2
