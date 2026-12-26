@@ -30,7 +30,12 @@ that backs that claim:
 
 2. **Decompression-bomb guards.** Every full-raster decode checks a
    pre-decoded byte ceiling *before* allocating; malformed dimensions or
-   overflowing geometry decline rather than clamp.
+   overflowing geometry decline rather than clamp. Bytes are not the only
+   price: parsed objects are far larger than their text, so object and
+   content streams are counted in tokens before they are parsed; walks that
+   revisit a stream are bounded by the bytes they process; and a JPEG is
+   priced by its scans and coefficient storage as well as its raster
+   (`src/limits.rs`).
 
 3. **No network.** `optimize` performs zero I/O beyond the caller's bytes.
    The dependency tree contains no network crates.
@@ -40,7 +45,10 @@ that backs that claim:
    the one that produced the candidate.
 
 5. **Conservative decline.** Any parse uncertainty disables the affected
-   transformation. PDF/A-declared documents are skipped outright. An
+   transformation. So does an object the parser could not load: a rewrite
+   would lose it, so the input comes back. In a PDF/A-declared document
+   most passes are off (`docs/ARCHITECTURE.md` lists which run), and a
+   PDF/A-1 file keeps the file structure that standard requires. An
    encrypted document is optimized only when it opens without a password
    and its encryption is one picamatl re-applies and proves (the output is
    decrypted again and must match); otherwise it is returned unchanged. It
@@ -59,6 +67,6 @@ that backs that claim:
 cargo-fuzz targets live in `fuzz/` (see `fuzz/README.md`): the whole
 pipeline under default and all-options settings, plus focused targets for the
 JPEG, Type1, CFF, TrueType, Flate/PNG-predictor and content-stream parsers.
-They are run locally, not in CI. The rest of the evidence is regression tests
+They are run locally; CI only checks that they compile. The rest of the evidence is regression tests
 for crafted, truncated, and degenerate inputs. Reports from fuzzers you run
 yourself are welcome and will be credited.

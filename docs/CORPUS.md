@@ -52,9 +52,11 @@ this corpus; it is separately downloadable from
 
 ## Fetch script
 
-`scripts/fetch-corpus.sh` downloads each file and verifies its SHA-256
-against the table above. The two XFA samples require manual download (form
-portals, no stable direct URLs) — the script prints instructions for those.
+`scripts/fetch-corpus.sh` downloads the eight files with stable URLs and
+checks each against `corpus.sha256`; one that no longer matches is kept
+aside as `<name>.changed` and the script fails. The rest need a manual
+download: the script prints where from, and `scripts/verify-corpus.sh`
+checks them once they are in place.
 
 ## Reproducing the benchmark
 
@@ -64,5 +66,5 @@ scripts/bench-full.sh        # the five-lane matrix (lossless/lossy/kitchen/gs/g
 scripts/bench-vs-gs.sh       # fixture vs Ghostscript (works without the corpus)
 ```
 
-Ghostscript 10.07.1 is the `gs` reference version in the comparisons; any
-recent `gs` will differ by a few percent.
+The comparisons are pinned to one Ghostscript version, because its output
+sizes move between versions; `scripts/require-gs.sh` names it.

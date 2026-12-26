@@ -18,6 +18,13 @@ hosting = "github"
 # auto-included README and license texts. README's "Maintenance notes" says so.
 include = ["NOTICE"]
 
+# Pin the actions the generated release.yml uses: its jobs can publish a
+# release, and a tag can be moved. Run `dist generate` after changing these.
+[dist.github-action-commits]
+"actions/checkout" = "d23441a48e516b6c34aea4fa41551a30e30af803" # v6
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8
+
 # Build dependencies: mozjpeg compiles libjpeg-turbo, which needs NASM on
 # x86_64 targets for the SIMD paths (aarch64 uses intrinsics, no NASM).
 [dist.dependencies.apt]

@@ -48,3 +48,9 @@ with only the catalog XMP) have an empty user password and come back smaller
 and encrypted the same way. `r4-aes-userpw.pdf` (user password `secret`) and
 `r4-aes-nometa-pagemeta.pdf` (`/EncryptMetadata false` plus page-level XMP,
 which lopdf leaves undecrypted) come back unchanged.
+
+## `hard/`
+
+Small synthetic PDFs, made for `tests/hard_cases.rs`: valid files an
+optimizer can easily get wrong, and files under 5 KB that ask for gigabytes
+or never finish. The test that uses each one says what it shows.

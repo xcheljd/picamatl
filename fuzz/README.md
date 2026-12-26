@@ -1,7 +1,7 @@
 # Fuzzing picamatl
 
 cargo-fuzz targets for the parsers that read untrusted bytes. They run
-locally; there is no CI fuzz job.
+locally; CI only checks that they compile.
 
 ## Setup
 

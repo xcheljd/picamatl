@@ -53,6 +53,13 @@ proven by deriving lopdf's file key from it again), file key and first
 `/ID` string. There are no per-pass encryption declines: the old
 `is_encrypted()` checks guarded ciphertext bytes and could never fire.
 
+**Declines on the loaded document.** Before lopdf parses anything, the
+object streams are counted in tokens (`limits::MAX_OBJSTM_TOKENS`) and lopdf
+gets a per-stream cap. After loading, the input comes back unchanged when a
+page's `/Contents` did not load, or when anything reachable from the trailer
+refers to an object the cross-reference data lists as in use but lopdf
+skipped (`lost_objects`): a rewrite would lose it for good.
+
 **Phase A — coalescing (pre-plan):**
 - Legacy-filter transcode (`src/legacy.rs`) — always on: streams stored with
   `/LZWDecode`, `/ASCII85Decode`, `/ASCIIHexDecode`, `/RunLengthDecode` (or a
@@ -88,15 +95,20 @@ proven by deriving lopdf's file key from it again), file key and first
   embedded font programs that differ only in serialization.
 - Form flattening (opt-in) — `forms::apply_flatten`, runs BEFORE all other
   planners so moved appearance streams get minified/re-deflated. A `None` plan
-  is a decline (13 documented rules in `docs/FORMS-PLAN.md`).
+  is a decline (16 documented rules in `docs/FORMS-PLAN.md`).
 - `minify_content_streams` — always on, not gated by any flag: rewrites sloppy
   number literals and merges a page's multiple content streams into one.
 
 **Phase B — plan against immutable doc:**
-- Image placements: walk each page content stream tracking the CTM →
-  `rendered_w/h_pts` per image XObject → **effective DPI** per axis
-  (`px / rendered_inches`). This is the core idea: downsample only images that
-  are genuinely over-resolved *for how they are drawn*.
+- Image placements (`src/placements.rs`): walk each page content stream
+  tracking the CTM, from the page's `/UserUnit` → `rendered_w/h_pts` per
+  image XObject → **effective DPI** per axis (`px / rendered_inches`). This is
+  the core idea: downsample only images that are genuinely over-resolved *for
+  how they are drawn*. An image is sized to its LARGEST use, so one use that
+  goes unseen blurs it. The map therefore lists only images whose every use
+  was measured. Anything not measured blocks the images it can reach:
+  annotation appearances, tiling patterns, Type 3 glyphs, soft-mask groups,
+  forms no page content draws, and any stream that cannot be read in full.
 - Font subsets: plan per embedded font program, grouping every font
   dictionary and descriptor that shares it (read-only). Type0/CIDFontType2
   Identity-H/V + simple TrueType + Type1 → Type1C; Type1C merges. Never
@@ -115,8 +127,9 @@ proven by deriving lopdf's file key from it again), file key and first
   codec from T.88, no dependency) tries all four templates × TPGD plus three
   moved AT pixels per image (each candidate stops as soon as its finished
   bytes show it cannot be strictly smaller than the stored stream or the
-  best so far — same pick as the exhaustive search, much less time on
-  near-blank images), writes a page-information + one immediate
+  best so far; the first runs alone and the rest in parallel, ties going to
+  the earlier candidate, so the pick is that of an exhaustive sequential
+  search), writes a page-information + one immediate
   generic-region segment (embedded organization, no `/JBIG2Globals`), drops
   `/DecodeParms`, and leaves every other key (`/Decode`, `/ColorSpace`,
   `/ImageMask`) as is: the samples are identical, so they paint identically.
@@ -154,7 +167,10 @@ work.
   `/FormType 1` from form dicts (Table 95 defaults; before the fixpoint, so
   forms that differed only in spelling a default merge in the same run);
   then `dedup_objects` + `dedup_streams` to a fixpoint (the dedup passes are
-  mutually-interfering, so they run both sides of the apply phase); then
+  mutually-interfering, so they run both sides of the apply phase; keys are
+  the exact bytes written, and pages, annotations, form fields, structure
+  elements and layers are never merged, because two identical ones are still
+  two things); then
   `formslim::share_form_resources` stores byte-identical direct form
   `/Resources` dicts once (after the fixpoint, so their references are
   already canonical; the fixpoint re-runs when it changed anything). Neither
@@ -191,6 +207,9 @@ work.
   XMP and every other stream of a PDF/A file keep their stored bytes, and the
   content minifier still declines (its `1.0` -> `1` re-spelling could push a
   PDF/A-2 real past the integer limit).
+- `null_dangling_references` — a reference to an object that does not exist
+  means null; left alone, its number would name some other object after the
+  next step.
 - `renumber_objects`, then `strip_stale_xref_trailer_keys` (the input's xref
   keys and the generic stream keys, every path).
 
@@ -275,7 +294,7 @@ Line counts are `wc -l` at `4e85845` and include each module's unit tests.
 
 | File | Lines | What lives there |
 |---|---|---|
-| `src/lib.rs` | ~12.2K | The orchestrator: `OptimizeOptions`, placement walk, the `plan_*` family, `try_optimize`, the fail-safe boundary, the `fuzz_api` module (`fuzzing` feature only), and the bulk of tests |
+| `src/lib.rs` | ~12.2K | The orchestrator: `OptimizeOptions`, the `plan_*` family, `try_optimize`, the fail-safe boundary, the `fuzz_api` module (`fuzzing` feature only), and the bulk of tests |
 | `src/fonts.rs` | ~4.3K | Font subsetting + Type1→CFF conversion, and the PDF/A decisions (`pdfa_declined`, `pdfa1_kept`) |
 | `src/type1.rs` | ~2.1K | Type1 interpreter |
 | `src/jpeghuff.rs` | ~1.9K | Lossless Huffman-table re-encoder |
@@ -296,6 +315,8 @@ Line counts are `wc -l` at `4e85845` and include each module's unit tests.
 | `src/legacy.rs` | ~0.7K | Legacy-filter → Flate transcode: chain/parms rules, strict ASCII85/ASCIIHex/RunLength decoders |
 | `src/main.rs` | ~0.7K | CLI (every flag maps 1:1 to an `OptimizeOptions` builder method) and the atomic `--force` write |
 | `src/ccitt.rs` | ~0.6K | Strict CCITT G4 (T.6) decoder with `/EncodedByteAlign` support: own 2D line coding and bit positioning over the `fax` code tables (plus a fuzzing/test-only byte-aligned encoder) |
+| `src/placements.rs` | ~0.4K | How large every image is drawn, or that it cannot be known (added after `4e85845`) |
+| `src/limits.rs` | ~0.2K | Budgets a byte cap does not cover: tokens before parsing, bytes per walk, JPEG scans and coefficients (added after `4e85845`) |
 | `src/lzw.rs` | ~0.4K | Strict, capped `/LZWDecode` decoder (EarlyChange 0/1) |
 | `src/deflate.rs` | ~0.2K | Deflate/inflate backends, the capped inflate, PNG row-filter codec |
 
@@ -347,8 +368,13 @@ they are one pipeline, and the pass ordering above is the reason.
 ## Reading the tests
 
 The suite is the best documentation of the invariants. Key groups:
-- `real_file_shrinks_when_present` + the corpus byte-stability gates — the
-  never-larger contract on real files
+- `tests/fixture_sweep.rs` — never larger, loadable and idempotent, for every
+  committed PDF under every main option set
+- `tests/hard_cases.rs` — valid PDFs an optimizer easily gets wrong (images
+  also drawn by patterns or annotations, twins that are not duplicates,
+  inherited names) and small files that ask for too much
+- `panic_in_the_pipeline_returns_the_input` — the fail-safe boundary, with an
+  injected panic
 - `redeflate_is_never_larger_and_idempotent`, `mutated_cmyk_streams_never_
   corrupt_or_escape` — the two scary failure classes
 - The `figure_metrics_separate_charts_from_photos_and_line_art` /
@@ -356,8 +382,8 @@ The suite is the best documentation of the invariants. Key groups:
 
 ## Fuzzing
 
-`fuzz/` is a cargo-fuzz harness (local only, no CI job; how to seed and run
-it is in `fuzz/README.md`). Thirteen targets:
+`fuzz/` is a cargo-fuzz harness (campaigns run locally; CI only checks that
+it compiles; how to seed and run it is in `fuzz/README.md`). Thirteen targets:
 
 - Whole pipeline: `optimize` (defaults), `optimize_all` (every opt-in pass
   on), `optimize_nopack` (defaults with `--no-pack-object-streams`, so

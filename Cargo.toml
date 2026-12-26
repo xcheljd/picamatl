@@ -27,6 +27,7 @@ exclude = [
     "/scripts",
     "/docs/hunts",
     "/corpus.sha256",
+    "/deny.toml",
     "/fixtures/jpeg/generate*.py",
 ]
 

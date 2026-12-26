@@ -21,6 +21,39 @@ No CLI flag or library item was removed.
 
 ### Fixed
 
+- **Pages that could come out looking different.** Each of these changed a
+  page under default options. All but the inherited-name case are in the
+  released 0.4.4 as well.
+  - An image drawn small on a page and larger somewhere else (a tiling
+    pattern, an annotation, a form that could not be read) was downsampled
+    to the small use. So was one on a page with a `/UserUnit`. An image is
+    now resized only when every use of it was measured.
+  - Duplicate removal compared a rendering of each object in which all
+    non-UTF-8 bytes look alike, so two different colour palettes could be
+    merged. It now compares the exact bytes. It also no longer merges
+    layers, structure elements, annotations or form fields that happen to
+    be identical.
+  - Font subsetting did not look inside soft masks, and dropped glyphs used
+    only there.
+  - A reference to an object that does not exist could end up naming an
+    unrelated one after renumbering. It is now written as `null`, which is
+    what it means. A file with an object that is in use but unreadable is
+    returned unchanged, because a rewrite would lose the object.
+  - JPEGs whose colours depend on `/DecodeParms /ColorTransform` are no
+    longer re-encoded.
+  - The new removal of invisible forms could drop a name that a nested form
+    without its own `/Resources` still used.
+- **`--flatten-forms` declines widgets that page content cannot express**:
+  ones that are not printed, do not zoom, or do not turn with the page.
+- **Small crafted files can no longer exhaust memory or run for minutes.**
+  Files between 787 bytes and 221 KB made picamatl abort, use up to 5 GB, or
+  run past a minute. Content and object streams are now counted in tokens
+  before they are parsed, repeated walks are bounded by the bytes they
+  process, and JPEGs are priced by their scans and coefficient storage.
+  Images are planned within a memory budget.
+- **`--force` keeps the file's permissions**, and a symlink stays a symlink.
+  The temporary file next to the output has an unpredictable name and is
+  never opened if something is already there.
 - **Encrypted PDFs stay encrypted.** A PDF encrypted with an empty user
   password (permissions-only encryption: it opens without a password, but
   copying, changing or printing may be restricted) came out of picamatl

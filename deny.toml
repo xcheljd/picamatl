@@ -1,0 +1,33 @@
+# cargo-deny: https://embarkstudios.github.io/cargo-deny/
+# Run locally with `cargo deny check`.
+
+[advisories]
+version = 2
+ignore = [
+    # ttf-parser is unmaintained, with no known vulnerability. It is a
+    # dev-dependency: the oracle the font-subsetting tests compare against,
+    # never part of the library or the binary.
+    { id = "RUSTSEC-2026-0192", reason = "test-only oracle, not shipped" },
+]
+
+[licenses]
+version = 2
+# Permissive only. A copyleft or commercial license must never enter the
+# tree, so anything not named here fails.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "IJG",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
