@@ -210,8 +210,8 @@ your audience may include one.
 **Accessibility-preserving by default.** Picamatl keeps the PDF structure tree
 that screen readers navigate. `strip_accessibility` is a deliberate,
 documented opt-in for callers who know their audience: on the corpus below it
-buys up to 20.6 percentage points of additional reduction (irs-1040gi goes
-from 58.6% to 38.0% of its input, adobe-spec from 30.5% to 23.8%; untagged
+buys up to 20.8 percentage points of additional reduction (irs-1040gi goes
+from 58.8% to 38.0% of its input, adobe-spec from 30.5% to 23.8%; untagged
 files gain nothing), and it degrades the file from tagged to untagged.
 
 **The declared PDF version only goes up, and only for a feature the output
@@ -366,8 +366,8 @@ every other message it emits; stdout carries only `--help` and `--version`.
 
 ## Measured results
 
-All sizes in this section were measured on 2026-12-25 with a release build of
-`main` at `8346c13` and Ghostscript 10.08.1. Timings and picamatl's
+All sizes in this section were measured on 2026-12-26 with a release build of
+`aecd742` and Ghostscript 10.08.1. Timings and picamatl's
 page-render comparisons date from 2026-11-17 (`4e85845`). The commands are in
 [`docs/hunts/docs-refresh-notes.md`](docs/hunts/docs-refresh-notes.md).
 
@@ -395,11 +395,11 @@ still in git history at `54872f9`; Ghostscript at mirrored settings — 130 DPI,
 On a public real-world document —
 [NASA TM-20210010291](https://ntrs.nasa.gov/citations/20210010291), a 16.8 MB
 58-page technical report — picamatl at defaults takes 16,804,107 bytes
-to **4,297,986 bytes, a 74.4% reduction**, byte-stable under repeated
+to **4,297,941 bytes, a 74.4% reduction**, byte-stable under repeated
 optimization (0.4.0 released at 4,443,883). Ghostscript's `/ebook` preset
 produces 4,931,396 bytes — picamatl is **12.8% smaller**, stays lossless, and
 keeps the accessibility structure tree. With explicit consent
-(`--allow-lossy`) picamatl reaches 3,254,078 bytes, smaller than
+(`--allow-lossy`) picamatl reaches 3,254,032 bytes, smaller than
 Ghostscript's forced 130-DPI + `DCTEncode` lane, without ever re-encoding
 without consent.
 
@@ -409,8 +409,8 @@ without consent.
 | --- | ---: | ---: | --- |
 | input | 16,804,107 | 100% | 58-page technical report, tagged |
 | Ghostscript `/ebook` | 4,931,396 | 29.3% | stores some of the file's lossless images as JPEG (60 → 48 non-JPEG images); strips accessibility; AGPL |
-| **picamatl defaults** (lossless-only) | **4,297,986** | **25.6%** | every image class handled; fonts subset; no encoding-class changes |
-| picamatl `--allow-lossy` q78 | 3,254,078 | 19.4% | + explicit consent: Flate photos → JPEG (incl. masked pairs), line art auto-declined |
+| **picamatl defaults** (lossless-only) | **4,297,941** | **25.6%** | every image class handled; fonts subset; no encoding-class changes |
+| picamatl `--allow-lossy` q78 | 3,254,032 | 19.4% | + explicit consent: Flate photos → JPEG (incl. masked pairs), line art auto-declined |
 | Ghostscript forced 130 DPI + DCT¹ | 3,691,333 | 22.0% | re-encodes *all* imagery incl. line art; strips accessibility; AGPL |
 | picamatl kitchen sink² | 2,945,043 | 17.5% | every opt-in flag, accessibility stripped |
 
@@ -519,7 +519,7 @@ picamatl makes only with consent.
 The differentiators are the CTM-aware placement analysis, the fail-safe
 contract, and the license.
 
-### Five-document public corpus — full matrix (2026-12-25, `main` at `8346c13`)
+### Five-document public corpus — full matrix (2026-12-26, `aecd742`)
 
 A five-file public corpus covering a 756-page technical spec, an arXiv paper,
 a 126-page IRS tax guide, an SSD framework document, and a tiny synthetic
@@ -530,8 +530,8 @@ picamatl rows are cumulative consent levels:
 | Pipeline | adobe-spec | arxiv | irs-1040gi | nist-ssdf | dummy | TOTAL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | input | 22,491,828 B | 2,233,053 B | 4,434,643 B | 739,891 B | 13,264 B | 29,912,679 B |
-| **picamatl lossless** (defaults) | 30.5% | 40.9% | 58.6% | 75.2% | 93.9% | **36.6%** |
-| picamatl `--allow-lossy` | 30.5% | 40.9% | 58.6% | 75.2% | 93.9% | 36.6% |
+| **picamatl lossless** (defaults) | 30.5% | 40.9% | 58.8% | 75.2% | 93.9% | **36.6%** |
+| picamatl `--allow-lossy` | 30.5% | 40.9% | 58.8% | 75.2% | 93.9% | 36.6% |
 | + `--strip-accessibility` | 23.8% | 40.9% | 38.0% | 69.9% | 93.9% | 28.3% |
 | kitchen sink¹ | 18.9% | 28.1% | 31.3% | 47.4% | 88.6% | **22.2%** |
 | Ghostscript forced lossy² | 48.8% | 55.5% | 72.2% | 82.1% | 114.1% | 53.6% |
@@ -564,7 +564,7 @@ Reading the matrix honestly:
   XObject clean-up: the 0.4.4 binary takes these five files to 40.0% of
   input, `main` to 36.6%.
 
-### Six-document expanded corpus — industry & edge-case sweep (2026-12-25)
+### Six-document expanded corpus — industry & edge-case sweep (2026-12-26)
 
 A second corpus targeting document classes absent from the first:
 academic preprint (arXiv 2303.08774), census statistical brief (government
@@ -622,7 +622,7 @@ Findings from this sweep:
   provenance unless explicitly stripped, and preserves accessibility by
   default.
 
-### Sixteen-document consolidated matrix (2026-12-25, `main` at `8346c13`)
+### Sixteen-document consolidated matrix (2026-12-26, `aecd742`)
 
 The full corpus — both earlier sweeps plus the XFA fixtures added with
 `--flatten-forms`. Kitchen sink now includes `--strip-private-data`

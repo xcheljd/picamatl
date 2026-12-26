@@ -143,3 +143,12 @@ re-run with the commands above and the pin in `scripts/require-gs.sh` moved.
   worst 0.5636% of pixels.
 - Not re-run: timings and picamatl's own page-render comparisons, which the
   README dates 2026-11-17.
+
+## Refresh of 2026-12-26 (`aecd742`)
+
+Every size lane again, after the fixes that stop dedup from merging structure
+elements and layers. Ghostscript 10.08.1, unchanged. One percentage in the
+README moved: irs-1040gi at defaults, 58.6 to 58.8. Byte changes at defaults:
+irs-1040gi +7,276, adobe-spec +1,201, arxiv-attention +29, cmyk-jpeg +12,
+NASA -45 (4,297,941); NASA `--allow-lossy` 3,254,032, `--figure-dpi 195`
+5,258,758, `--target-dpi 0` 15,587,907.

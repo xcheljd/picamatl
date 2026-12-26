@@ -32,7 +32,9 @@ No CLI flag or library item was removed.
     non-UTF-8 bytes look alike, so two different colour palettes could be
     merged. It now compares the exact bytes. It also no longer merges
     layers, structure elements, annotations or form fields that happen to
-    be identical.
+    be identical. (The IRS 1040 instructions had 1,113 structure elements
+    merged this way.) Keeping them costs 8,699 bytes over the 32-file test
+    set, 0.01%.
   - Font subsetting did not look inside soft masks, and dropped glyphs used
     only there.
   - A reference to an object that does not exist could end up naming an
@@ -224,6 +226,11 @@ No CLI flag or library item was removed.
 
 ### Changed
 
+- **The JBIG2 search is about twice as fast** on scanned documents, with
+  byte-identical output: it reads whole rows and tries the candidates in
+  parallel.
+- **Encrypted files need less memory**: the PDF 1.7 specification peaked near
+  850 MB and now peaks near 600 MB.
 - **Invisible transparency-group paints are removed, and Form XObject dicts
   are slimmer.** A Form XObject that is a transparency group and is painted
   while the fill alpha constant (`/ca`) is exactly 0 cannot change a pixel:
@@ -391,7 +398,7 @@ No CLI flag or library item was removed.
   whose appearance stream is now built from integers so it stays in compact
   form under lopdf's new whole-number real printing.
 - **Documentation re-measured.** Every benchmark table and measured number
-  in the README was re-run, last on 2026-12-25 against `main` at `8346c13`
+  in the README was re-run, last on 2026-12-26 at `aecd742`
   with Ghostscript 10.08.1 (they dated from 0.4.0). Claims the code had outgrown
   are corrected: CCITT scans are now re-stored as lossless JBIG2 by
   default, so the README no longer says picamatl leaves JBIG2 alone in both
