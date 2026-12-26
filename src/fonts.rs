@@ -4018,6 +4018,59 @@ pub(crate) mod tests {
         assert_eq!(twice, once, "second pass must be byte-stable");
     }
 
+    /// Text drawn only inside a soft mask's group counts as use: dropping its
+    /// glyphs turns the mask's letters into empty boxes.
+    #[test]
+    fn text_in_a_soft_mask_group_keeps_its_glyphs() {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font = add_simple_tt_font(&mut doc, &SimpleSpec::winansi());
+        let fonts = dictionary! { "Font" => dictionary! { "F1" => font } };
+        let group = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
+                "Resources" => fonts.clone(),
+            },
+            b"1 g BT /F1 40 Tf 72 600 Td (WXYZ) Tj ET".to_vec(),
+        ));
+        let mut resources = fonts;
+        resources.set(
+            "ExtGState",
+            dictionary! { "G0" => dictionary! {
+                "SMask" => dictionary! { "S" => "Luminosity", "G" => group },
+            } },
+        );
+        let content = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 10 Tf 72 700 Td (abc) Tj ET /G0 gs 0 0 612 792 re f".to_vec(),
+        ));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => resources,
+        });
+        let pdf = finish_pdf(&mut doc, pages_id, vec![page]);
+        let out = optimize_with_options(&pdf, subset_opts());
+        let (_, program) = simple_font_view(&out);
+        let original = noto_bytes();
+        assert!(program.len() < original.len(), "the font must be subset");
+        let before = ttf_parser::Face::parse(&original, 0).unwrap();
+        let after = ttf_parser::Face::parse(&program, 0).unwrap();
+        for c in "abcWXYZ".chars() {
+            let outline = |face: &ttf_parser::Face| {
+                face.glyph_index(c)
+                    .and_then(|g| face.glyph_bounding_box(g))
+                    .map(|b| (b.x_min, b.y_min, b.x_max, b.y_max))
+            };
+            assert!(outline(&before).is_some());
+            assert_eq!(outline(&after), outline(&before), "glyph {c:?}");
+        }
+    }
+
     /// `q`/`Q` save and restore the text font (it is graphics state, PDF
     /// 32000-1 §8.4 / §9.3.1). In `F1 (He) Tj q F2 (x) Tj Q (llo) Tj` the
     /// trailing "llo" is drawn in F1, so F1's subset must keep l and o — a

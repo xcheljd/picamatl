@@ -9,6 +9,8 @@
 //! just streams picamatl can read back. It is skipped with a message if `gs`
 //! is not installed; the lopdf round-trip half always runs.
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -234,11 +236,11 @@ fn g4_pdf_embed_lopdf_round_trip_and_gs_render() {
         .arg(format!("-sOutputFile={}", pbm_path.display()))
         .arg(&pdf_path)
         .output();
+    if common::tool("gs", "--version").is_none() {
+        return;
+    }
     let gs = match gs {
-        Err(e) => {
-            eprintln!("SKIPPED gs render half: ghostscript not runnable ({e})");
-            return;
-        }
+        Err(e) => panic!("ghostscript: {e}"),
         Ok(out) => out,
     };
     assert!(

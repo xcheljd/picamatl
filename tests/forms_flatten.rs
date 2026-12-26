@@ -11,6 +11,8 @@
 //! through Ghostscript and compares every page pixel for pixel. It is skipped
 //! with a message when `gs` is not installed.
 
+mod common;
+
 use std::collections::HashSet;
 use std::process::Command;
 
@@ -988,7 +990,6 @@ fn a_document_with_no_form_is_byte_identical_with_and_without_the_flag() {
 #[test]
 fn flatten_render_is_pixel_identical() {
     let Some(gs) = ghostscript() else {
-        eprintln!("skipping: `gs` not on PATH");
         return;
     };
     let dir = std::env::temp_dir().join(format!("picamatl-forms-{}", std::process::id()));
@@ -1020,12 +1021,7 @@ fn flatten_render_is_pixel_identical() {
 }
 
 fn ghostscript() -> Option<String> {
-    for name in ["gs", "gswin64c"] {
-        if Command::new(name).arg("--version").output().is_ok() {
-            return Some(name.to_string());
-        }
-    }
-    None
+    common::tool("gs", "--version")
 }
 
 fn render(gs: &str, pdf: &std::path::Path, out: &std::path::Path) -> Vec<u8> {
@@ -1239,11 +1235,7 @@ fn flatten_only() -> OptimizeOptions {
 }
 
 fn pdftoppm() -> Option<String> {
-    Command::new("pdftoppm")
-        .arg("-v")
-        .output()
-        .ok()
-        .map(|_| "pdftoppm".to_string())
+    common::tool("pdftoppm", "-v")
 }
 
 /// Render every page to a greyscale raster, antialiasing on.
@@ -1348,7 +1340,6 @@ fn assert_flatten_moves_no_subpixel(tool: &str, label: &str, input: &[u8], flatt
 #[test]
 fn flatten_render_moves_no_subpixel_on_painted_widgets() {
     let Some(tool) = pdftoppm() else {
-        eprintln!("skipping: `pdftoppm` not on PATH");
         return;
     };
     for (label, input) in [("one-page", flattenable()), ("two-page", build_two_pages())] {
@@ -1371,17 +1362,16 @@ fn flatten_render_moves_no_subpixel_on_painted_widgets() {
 /// the sensitive witness: it is the ink most likely to shift if any of that
 /// quietly changed the page's geometry.
 #[test]
+#[ignore = "needs the benchmark corpus (docs/CORPUS.md)"]
 fn flatten_render_moves_no_subpixel_on_irs_w2() {
     let Some(tool) = pdftoppm() else {
-        eprintln!("skipping: `pdftoppm` not on PATH");
         return;
     };
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus-expanded/irs-w2.pdf");
-    let Ok(input) = std::fs::read(&fixture) else {
-        eprintln!("skipping: {} not present", fixture.display());
-        return;
-    };
+    let input = std::fs::read(&fixture).unwrap_or_else(|e| {
+        panic!("{}: {e} (scripts/fetch-corpus.sh)", fixture.display());
+    });
     let out = optimize_with_options(&input, flatten_only());
     assert_ne!(out, input, "the fixture must actually exercise flattening");
     assert_flatten_moves_no_subpixel(&tool, "irs-w2", &input, &out);

@@ -13,6 +13,8 @@
 //! any alpha setting. See the note on `render_pages` in `tests/forms_flatten.rs`
 //! for the measurement.
 
+mod common;
+
 use std::process::Command;
 
 use picamatl::{optimize_with_options, OptimizeOptions};
@@ -26,11 +28,7 @@ fn lossless() -> OptimizeOptions {
 }
 
 fn pdftoppm() -> Option<String> {
-    Command::new("pdftoppm")
-        .arg("-v")
-        .output()
-        .ok()
-        .map(|_| "pdftoppm".to_string())
+    common::tool("pdftoppm", "-v")
 }
 
 fn render_pages(
@@ -106,14 +104,12 @@ fn assert_renders_identically(tool: &str, label: &str, input: &[u8], output: &[u
 /// differently after a lossless run: 27 of 28 pages and 8 of 10.
 fn assert_corpus_file_renders_identically(name: &str) {
     let Some(tool) = pdftoppm() else {
-        eprintln!("skipping: `pdftoppm` not on PATH");
         return;
     };
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
-    let Ok(input) = std::fs::read(&fixture) else {
-        eprintln!("skipping: {} not present", fixture.display());
-        return;
-    };
+    let input = std::fs::read(&fixture).unwrap_or_else(|e| {
+        panic!("{}: {e} (scripts/fetch-corpus.sh)", fixture.display());
+    });
     let out = optimize_with_options(&input, lossless());
     assert_ne!(out, input, "{name}: the fixture must actually be rewritten");
     assert_renders_identically(&tool, name, &input, &out);
@@ -121,12 +117,61 @@ fn assert_corpus_file_renders_identically(name: &str) {
 
 /// LibreOffice A4, 28 pages, `/MediaBox [0 0 595.91998 841.91998]`.
 #[test]
+#[ignore = "needs the benchmark corpus (docs/CORPUS.md)"]
 fn wiki_pdf_renders_identically_after_a_lossless_run() {
     assert_corpus_file_renders_identically("corpus-expanded/wiki-pdf.pdf");
 }
 
 /// Same producer, 10 pages, plus CMYK imagery.
 #[test]
+#[ignore = "needs the benchmark corpus (docs/CORPUS.md)"]
 fn wiki_cmyk_topic_renders_identically_after_a_lossless_run() {
     assert_corpus_file_renders_identically("corpus-expanded/wiki-cmyk-topic.pdf");
+}
+
+/// The same property on a file that is always here: two pages of LibreOffice
+/// A4 with rules at fractions of a point, whose literals `f32` cannot hold.
+#[test]
+fn synthetic_a4_renders_identically_after_a_lossless_run() {
+    use lopdf::{dictionary, Document, Object, Stream};
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let mut kids = Vec::new();
+    for page in 0..2 {
+        let mut content = String::from("% padding the minifier can drop\n".repeat(40));
+        for n in 0..60 {
+            content += &format!(
+                "{}.37   {}.61   200.00   0.45   re   f\n",
+                40 + page,
+                60 + n * 12
+            );
+        }
+        let contents = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+        kids.push(Object::Reference(doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => contents,
+        })));
+    }
+    // A placeholder of the same length: lopdf cannot write the real literal.
+    doc.objects.insert(
+        pages,
+        dictionary! {
+            "Type" => "Pages", "Count" => 2, "Kids" => kids,
+            "MediaBox" => vec![0.into(), 0.into(), 595111111.into(), 841111111.into()],
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let mut input = Vec::new();
+    doc.save_to(&mut input).unwrap();
+    for (from, to) in [(b"595111111", b"595.91998"), (b"841111111", b"841.91998")] {
+        let at = input.windows(9).position(|w| w == from).unwrap();
+        input[at..at + 9].copy_from_slice(to);
+    }
+
+    let out = optimize_with_options(&input, lossless());
+    assert_ne!(out, input, "the fixture must actually be rewritten");
+    if let Some(tool) = pdftoppm() {
+        assert_renders_identically(&tool, "a4", &input, &out);
+    }
 }

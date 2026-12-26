@@ -657,3 +657,40 @@ fn a_huge_progressive_jpeg_header_does_not_abort_under_a_memory_limit() {
         std::fs::read(&input).unwrap()
     );
 }
+
+/// `--force` replaces a file's contents, not the file: a private PDF must not
+/// become readable to everyone, and a symlink must still be one.
+#[cfg(unix)]
+#[test]
+fn force_keeps_permissions_and_symlinks() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = std::env::temp_dir().join(format!("picamatl-force-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("real.pdf");
+    let link = dir.join("link.pdf");
+    std::fs::copy("fixtures/sample.pdf", &real).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&real, &link).unwrap();
+    // The old, predictable temporary name, pointing somewhere it must not write.
+    let victim = dir.join("victim");
+    std::fs::write(&victim, b"untouched").unwrap();
+    symlink(&victim, dir.join(".link.pdf.picamatl-tmp")).unwrap();
+    symlink(&victim, dir.join(".real.pdf.picamatl-tmp")).unwrap();
+
+    let before = std::fs::metadata(&real).unwrap().len();
+    let status = picamatl().arg("--force").arg(&link).status().unwrap();
+    assert!(status.success());
+    let after = std::fs::metadata(&real).unwrap();
+    assert!(after.len() < before, "the target file is rewritten");
+    assert_eq!(after.permissions().mode() & 0o777, 0o600);
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".picamatl-tmp"))
+        .collect();
+    assert_eq!(left.len(), 2, "only the planted links remain: {left:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
