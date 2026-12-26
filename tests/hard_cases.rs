@@ -321,32 +321,49 @@ fn content_with_too_many_tokens_is_not_parsed() {
     returned_unchanged_within_limits("tokens", &pdf);
 }
 
+/// Content inside the token budget is read one operation at a time. Parsed
+/// whole, this 7 MB of content (36 KB in the file) takes over 2 GB.
+#[cfg(target_os = "linux")]
+#[test]
+fn large_content_is_not_held_as_parsed_operations() {
+    let mut doc = Document::with_version("1.5");
+    let content = doc.add_object(deflated(b"1 w ".repeat(1_900_000)));
+    let pdf = one_page(&mut doc, dictionary! { "Contents" => content });
+    let peak = returned_unchanged_within_limits("streamed", &pdf);
+    assert!(peak < 600, "peak {peak} MiB");
+}
+
 /// The same inside an object stream, which lopdf parses while loading.
 #[cfg(target_os = "linux")]
 #[test]
 fn object_stream_with_too_many_tokens_is_not_loaded() {
-    let mut payload = b"900 0 [".to_vec();
-    payload.extend(b"1 ".repeat(100 << 20));
-    payload.push(b']');
-    let mut objstm = deflated(payload);
-    // lopdf does not write objects of type ObjStm; renamed below.
-    objstm.dict.set("Type", "ObjStx");
-    objstm.dict.set("N", 1);
-    objstm.dict.set("First", 6);
-    let mut doc = Document::with_version("1.5");
-    doc.add_object(objstm);
-    let content = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
-    let mut pdf = one_page(&mut doc, dictionary! { "Contents" => content });
-    let at = pdf.windows(6).position(|w| w == b"ObjStx").unwrap();
-    pdf[at + 5] = b'm';
-    returned_unchanged_within_limits("objstm", &pdf);
+    // Far past any limit, then past the limit for a file this small.
+    for (name, tokens) in [("objstm", 100 << 20), ("objstm-small", 15_000_000)] {
+        let mut payload = b"900 0 [".to_vec();
+        payload.extend(b"1 ".repeat(tokens));
+        payload.push(b']');
+        let mut objstm = deflated(payload);
+        // lopdf does not write objects of type ObjStm; renamed below.
+        objstm.dict.set("Type", "ObjStx");
+        objstm.dict.set("N", 1);
+        objstm.dict.set("First", 6);
+        let mut doc = Document::with_version("1.5");
+        doc.add_object(objstm);
+        let content = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+        let mut pdf = one_page(&mut doc, dictionary! { "Contents" => content });
+        let at = pdf.windows(6).position(|w| w == b"ObjStx").unwrap();
+        pdf[at + 5] = b'm';
+        let peak = returned_unchanged_within_limits(name, &pdf);
+        assert!(peak < 600, "{name}: peak {peak} MiB");
+    }
 }
 
 /// Forms drawing forms over one large stream: few visits, endless bytes.
 #[cfg(target_os = "linux")]
 #[test]
 fn nested_forms_over_a_large_stream_finish() {
-    returned_unchanged_within_limits("forms", &fixture("b_forms"));
+    let peak = returned_unchanged_within_limits("forms", &fixture("b_forms"));
+    assert!(peak < 600, "peak {peak} MiB");
 }
 
 /// 787 and 796 bytes declaring 30000 x 30000 progressive JPEGs.

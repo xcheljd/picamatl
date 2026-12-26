@@ -3801,16 +3801,26 @@ fn is_regular_content_char(b: u8) -> bool {
     )
 }
 
-fn operations_equivalent(a: &[lopdf::content::Operation], b: &[lopdf::content::Operation]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.operator == y.operator
-                && x.operands.len() == y.operands.len()
-                && x.operands
-                    .iter()
-                    .zip(&y.operands)
-                    .all(|(p, q)| objects_equivalent(p, q))
-        })
+/// Whether two operation sequences mean the same. Reads both one operation
+/// at a time, and each to its end when they agree.
+fn operations_equivalent(
+    a: impl Iterator<Item = lopdf::content::Operation>,
+    mut b: impl Iterator<Item = lopdf::content::Operation>,
+) -> bool {
+    for x in a {
+        let Some(y) = b.next() else { return false };
+        if x.operator != y.operator
+            || x.operands.len() != y.operands.len()
+            || !x
+                .operands
+                .iter()
+                .zip(&y.operands)
+                .all(|(p, q)| objects_equivalent(p, q))
+        {
+            return false;
+        }
+    }
+    b.next().is_none()
 }
 
 /// Dict-text cost charged to a candidate that adds `/Filter/FlateDecode` to a
@@ -3848,11 +3858,22 @@ fn replan_content(
     gains_filter_cost: bool,
     backend: DeflateBackend,
 ) -> Option<(Vec<u8>, bool)> {
-    let ops = limits::decode_content_strict(decoded)?;
-    if ops.operations.iter().any(|op| op.operator == "BI") {
+    let original = limits::StrictContent::new(decoded)?;
+    let mut ops = original.ops();
+    let mut emitted = Vec::with_capacity(decoded.len());
+    for op in ops.by_ref() {
+        if op.operator == "BI" {
+            return None;
+        }
+        if !emitted.is_empty() {
+            emitted.push(b'\n');
+        }
+        let one = lopdf::content::Content { operations: [op] };
+        emitted.extend_from_slice(&one.encode().ok()?);
+    }
+    if !ops.complete() {
         return None;
     }
-    let emitted = ops.encode().ok()?;
     // lopdf re-emits numbers from its f32 operands, which can silently move
     // the f64 value a viewer parses (see `content_number_values`). Splice the
     // ORIGINAL literals back in, in their shortest decimal-exact form: the
@@ -3874,8 +3895,9 @@ fn replan_content(
     if encoded.len() >= plain_stored {
         return None;
     }
-    let reparsed = limits::decode_content_strict(&encoded)?;
-    if !operations_equivalent(&ops.operations, &reparsed.operations) {
+    let reparsed = limits::StrictContent::new(&encoded)?;
+    let mut reparsed = reparsed.ops();
+    if !operations_equivalent(original.ops(), reparsed.by_ref()) || !reparsed.complete() {
         return None;
     }
     // Belt and braces: the spliced stream's numbers must be f64-identical to
@@ -8677,7 +8699,10 @@ mod tests {
         // And the operations are semantically unchanged.
         let a = Content::decode_strict(sloppy).unwrap();
         let b = Content::decode_strict(&stored).unwrap();
-        assert!(operations_equivalent(&a.operations, &b.operations));
+        assert!(operations_equivalent(
+            a.operations.into_iter(),
+            b.operations.into_iter()
+        ));
     }
 
     #[test]
@@ -8775,7 +8800,10 @@ mod tests {
         let ids = doc.get_page_contents(page_id);
         assert_eq!(ids.len(), 1, "array must merge to a single stream");
         let after = doc.get_and_decode_page_content(page_id).unwrap();
-        assert!(operations_equivalent(&before.operations, &after.operations));
+        assert!(operations_equivalent(
+            before.operations.into_iter(),
+            after.operations.into_iter()
+        ));
     }
 
     #[test]

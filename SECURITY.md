@@ -32,7 +32,8 @@ that backs that claim:
    pre-decoded byte ceiling *before* allocating; malformed dimensions or
    overflowing geometry decline rather than clamp. Bytes are not the only
    price: parsed objects are far larger than their text, so object and
-   content streams are counted in tokens before they are parsed; walks that
+   content streams are counted in tokens before they are parsed, and content
+   is then read one operation at a time; walks that
    revisit a stream are bounded by the bytes they process; and a JPEG is
    priced by its scans and coefficient storage as well as its raster
    (`src/limits.rs`).

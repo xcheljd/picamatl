@@ -13,14 +13,18 @@
 //!
 //! Exceeding a budget always means "leave this alone", never an error.
 
-use lopdf::content::Content;
+use lopdf::content::{Content, ContentOperations, Operation};
 
 /// Most tokens one content stream may hold and still be parsed.
 pub(crate) const MAX_CONTENT_TOKENS: usize = 4_000_000;
 
-/// Most tokens the document's object streams may hold together. Checked
-/// before lopdf parses them into objects at load time.
-pub(crate) const MAX_OBJSTM_TOKENS: usize = 16_000_000;
+/// Most tokens the document's object streams may hold together, by file size.
+/// Checked before lopdf parses them into objects at load time. Real files
+/// hold up to 0.4 tokens per byte of file; a small file that holds millions
+/// is a bomb.
+pub(crate) fn objstm_token_limit(file_len: usize) -> usize {
+    file_len.clamp(4_000_000, 16_000_000)
+}
 
 /// Largest decoded object or cross-reference stream lopdf may load. The token
 /// budget above cannot see an encrypted object stream; this bounds it.
@@ -61,20 +65,74 @@ pub(crate) fn token_count(bytes: &[u8], limit: usize) -> usize {
     count
 }
 
-/// `Content::decode_strict` within the token budget.
-pub(crate) fn decode_content_strict(bytes: &[u8]) -> Option<Content> {
-    if token_count(bytes, MAX_CONTENT_TOKENS) > MAX_CONTENT_TOKENS {
-        return None;
+/// Operator appended to a stream to prove the parser reached its end.
+const END: &[u8] = b"picamatlEnd";
+
+/// A content stream ready to be read one operation at a time, within the
+/// token budget. Parsed operations are over a hundred times larger than
+/// their text, so no caller holds a whole stream of them.
+pub(crate) struct StrictContent(Vec<u8>);
+
+impl StrictContent {
+    pub(crate) fn new(bytes: &[u8]) -> Option<Self> {
+        if token_count(bytes, MAX_CONTENT_TOKENS) > MAX_CONTENT_TOKENS
+            || bytes.windows(END.len()).any(|w| w == END)
+        {
+            return None;
+        }
+        let mut data = Vec::with_capacity(bytes.len() + 1 + END.len());
+        data.extend_from_slice(bytes);
+        data.push(b'\n');
+        data.extend_from_slice(END);
+        Some(Self(data))
     }
-    Content::decode_strict(bytes).ok()
+
+    pub(crate) fn ops(&self) -> StrictOps<'_> {
+        StrictOps {
+            inner: Content::decode_iter(&self.0),
+            complete: false,
+        }
+    }
+
+    /// Whether `Content::decode_strict` would accept the stream.
+    #[cfg(test)]
+    fn is_valid(&self) -> bool {
+        let mut ops = self.ops();
+        ops.by_ref().for_each(drop);
+        ops.complete()
+    }
 }
 
-/// `Content::decode` within the token budget.
-pub(crate) fn decode_content(bytes: &[u8]) -> Option<Content> {
-    if token_count(bytes, MAX_CONTENT_TOKENS) > MAX_CONTENT_TOKENS {
-        return None;
+/// The operations of a [`StrictContent`]. lopdf's iterator ends silently at
+/// bytes it cannot parse, so a caller must check `complete` after the last
+/// operation, before trusting what it saw.
+pub(crate) struct StrictOps<'a> {
+    inner: ContentOperations<'a>,
+    complete: bool,
+}
+
+impl StrictOps<'_> {
+    /// True once every byte of the stream has been parsed.
+    pub(crate) fn complete(&self) -> bool {
+        self.complete
     }
-    Content::decode(bytes).ok()
+}
+
+impl Iterator for StrictOps<'_> {
+    type Item = Operation;
+
+    fn next(&mut self) -> Option<Operation> {
+        if self.complete {
+            return None;
+        }
+        let op = self.inner.next()?.ok()?;
+        if op.operator.as_bytes() == END {
+            // Operands here are operands the stream left without an operator.
+            self.complete = op.operands.is_empty();
+            return None;
+        }
+        Some(op)
+    }
 }
 
 /// False for a JPEG whose decode would cost far more than its output raster:
@@ -125,9 +183,58 @@ mod tests {
     #[test]
     fn oversized_content_is_not_parsed() {
         let bomb = b"1 ".repeat(MAX_CONTENT_TOKENS + 1);
-        assert!(decode_content(&bomb).is_none());
-        assert!(decode_content_strict(&bomb).is_none());
-        assert!(decode_content_strict(b"q Q").is_some());
+        assert!(StrictContent::new(&bomb).is_none());
+        assert!(StrictContent::new(b"q Q").is_some());
+    }
+
+    #[test]
+    fn strict_ops_agree_with_decode_strict() {
+        for src in [
+            &b""[..],
+            b"  \n",
+            b"q 1 0 0 1 72 720 cm BT /F1 12 Tf [(A) -120 (B)] TJ ET Q",
+            b"q Q % trailing comment\n",
+            b"% only a comment\n",
+            b"/P <</MCID 0>> BDC EMC",
+            b"BI /W 1 /H 1 /BPC 8 /CS /G ID X EI Q",
+            b"BI /W 1 /H 1 /BPC 8 /CS /G ID X EI",
+            b"BI /W 1 /H 1 /BPC 8 /CS /G ID X",
+            b"BI /W 9 /H 9 /BPC 8 /CS /G ID X EI",
+            b"BI /W 2 /H 2 /CS /ICCBased /BPC 8 ID abcd EI q",
+            b"BT (text) Tj ET ) trailing garbage",
+            b"q (unterminated",
+            b"q [1 2",
+            b"q <</K 1",
+            b"q <41",
+            b"q 1 2",
+            b"q } Q",
+            b"q /Name",
+        ] {
+            let strict = Content::decode_strict(src);
+            let content = StrictContent::new(src).unwrap();
+            assert_eq!(
+                content.is_valid(),
+                strict.is_ok(),
+                "{:?}",
+                String::from_utf8_lossy(src)
+            );
+            if let Ok(strict) = strict {
+                let ops: Vec<Operation> = content.ops().collect();
+                assert_eq!(format!("{ops:?}"), format!("{:?}", strict.operations));
+            }
+        }
+    }
+
+    /// `decode_strict` rejects a comment that runs to the end of the stream.
+    /// It is valid PDF, and the line break before the marker ends it here.
+    #[test]
+    fn a_comment_may_end_the_stream() {
+        assert!(StrictContent::new(b"q Q % comment").unwrap().is_valid());
+    }
+
+    #[test]
+    fn content_holding_the_end_marker_is_declined() {
+        assert!(StrictContent::new(b"q picamatlEnd ) garbage").is_none());
     }
 
     /// SOI, one SOF with the given geometry, then `scans` SOS markers.

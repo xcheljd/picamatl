@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Large page content needs far less memory.** Content streams are read one
+  operation at a time instead of being held as parsed objects. A crafted
+  36 KB file that took 2.2 GB now takes 160 MB; output is unchanged. The
+  number of tokens object streams may hold now scales with the file size.
+
 ## [0.4.5] - 2026-12-26
 
 ### Added

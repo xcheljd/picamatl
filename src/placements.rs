@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
-use crate::limits::{decode_content_strict, MAX_WALK_BYTES};
+use crate::limits::{StrictContent, MAX_WALK_BYTES};
 use crate::{content_stream_plain, page_resources, resolve, MAX_REDEFLATE_BYTES};
 
 /// A 2x3 affine transform `[a b c d e f]`, the PDF current transformation
@@ -98,6 +98,8 @@ const MAX_FORM_DEPTH: usize = 12;
 /// budget the document gets NO placements: every image is left alone.
 const MAX_WALKS: usize = 200_000;
 const MAX_WALK_OPS: usize = 50_000_000;
+/// Most operators kept in memory for forms that may be drawn again.
+const MAX_CACHED_OPS: usize = 4_000_000;
 
 /// The only operators that matter here, decoded once per stream.
 enum Op {
@@ -143,6 +145,7 @@ struct Walk<'a> {
     /// Forms whose images were already blocked.
     block_seen: HashSet<ObjectId>,
     parsed: HashMap<ObjectId, Option<Rc<Vec<Op>>>>,
+    cached_ops: usize,
     walks: usize,
     ops: usize,
     bytes: usize,
@@ -156,9 +159,10 @@ impl<'a> Walk<'a> {
         }
         // Strict: the lenient decoder drops what follows an unreadable
         // operator, and a larger draw could be in there.
-        let parsed = decode_content_strict(content)?;
+        let content = StrictContent::new(content)?;
+        let mut parsed = content.ops();
         let mut ops = Vec::new();
-        for op in parsed.operations {
+        for op in parsed.by_ref() {
             match op.operator.as_str() {
                 "q" => ops.push(Op::Save),
                 "Q" => ops.push(Op::Restore),
@@ -171,7 +175,7 @@ impl<'a> Walk<'a> {
                 _ => {}
             }
         }
-        Some(Rc::new(ops))
+        parsed.complete().then(|| Rc::new(ops))
     }
 
     /// Block every image the names in `names` can reach.
@@ -293,7 +297,13 @@ impl<'a> Walk<'a> {
             Some(cached) => cached.clone(),
             None => {
                 let parsed = content_stream_plain(doc, stream).and_then(|bytes| self.parse(&bytes));
-                self.parsed.insert(id, parsed.clone());
+                // Past the cache budget a form is parsed again at its next
+                // draw; the byte budget bounds that.
+                let len = parsed.as_ref().map_or(0, |ops| ops.len());
+                if self.cached_ops + len <= MAX_CACHED_OPS {
+                    self.cached_ops += len;
+                    self.parsed.insert(id, parsed.clone());
+                }
                 parsed
             }
         };
@@ -403,6 +413,7 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
         walked: HashSet::new(),
         block_seen: HashSet::new(),
         parsed: HashMap::new(),
+        cached_ops: 0,
         walks: 0,
         ops: 0,
         bytes: 0,

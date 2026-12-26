@@ -32,11 +32,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use lopdf::content::Operation;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use crate::deflate::deflate_level9;
-use crate::limits::decode_content_strict;
+use crate::limits::StrictContent;
 use crate::resolve;
 
 /// Recursion bound for the knockout-group scan of nested direct objects.
@@ -352,13 +351,13 @@ fn invisible_paint_removable(doc: &Document, id: ObjectId) -> bool {
     let Some(bytes) = crate::content_stream_plain(doc, stream) else {
         return false;
     };
-    let Some(content) = decode_content_strict(&bytes) else {
+    let Some(content) = StrictContent::new(&bytes) else {
         return false;
     };
-    content
-        .operations
-        .iter()
+    let mut ops = content.ops();
+    ops.by_ref()
         .all(|op| INVISIBLE_FORM_OPS.contains(&op.operator.as_str()))
+        && ops.complete()
 }
 
 /// One content stream to rewrite.
@@ -393,24 +392,22 @@ fn plan_holder(
     if !bytes.windows(2).any(|w| w == b"Do") {
         return None;
     }
-    let ops = decode_content_strict(&bytes)?.operations;
+    let original = StrictContent::new(&bytes)?;
+    let mut ops = original.ops();
     let spans = op_spans(&bytes)?;
-    if spans.len() != ops.len()
-        || spans
-            .iter()
-            .zip(&ops)
-            .any(|((_, name), op)| name.as_slice() != op.operator.as_bytes())
-    {
-        return None;
-    }
 
+    let mut seen = 0usize;
     let mut stack = vec![start];
     let mut marked: Vec<bool> = Vec::new();
     let mut in_text = false;
     let mut removed: Vec<usize> = Vec::new();
     let mut removed_names: HashSet<Vec<u8>> = HashSet::new();
     let mut kept_names: HashSet<Vec<u8>> = HashSet::new();
-    for (index, op) in ops.iter().enumerate() {
+    for (index, op) in ops.by_ref().enumerate() {
+        if spans.get(index)?.1 != op.operator.as_bytes() {
+            return None;
+        }
+        seen += 1;
         let state = stack.last_mut()?;
         match op.operator.as_str() {
             "q" => {
@@ -474,7 +471,7 @@ fn plan_holder(
             _ => {}
         }
     }
-    if removed.is_empty() {
+    if removed.is_empty() || !ops.complete() || seen != spans.len() {
         return None;
     }
 
@@ -488,14 +485,15 @@ fn plan_holder(
     content.extend_from_slice(&bytes[cursor..]);
     // The cut is verified, not trusted: the new bytes must parse to exactly
     // the original operations minus the removed `Do`s.
-    let expected: Vec<Operation> = ops
-        .iter()
+    let mut removed_at = removed.iter().copied().peekable();
+    let expected = original
+        .ops()
         .enumerate()
-        .filter(|(index, _)| !removed.contains(index))
-        .map(|(_, op)| op.clone())
-        .collect();
-    let reparsed = decode_content_strict(&content)?.operations;
-    if !crate::operations_equivalent(&expected, &reparsed) {
+        .filter(|(index, _)| removed_at.next_if_eq(index).is_none())
+        .map(|(_, op)| op);
+    let reparsed = StrictContent::new(&content)?;
+    let mut reparsed = reparsed.ops();
+    if !crate::operations_equivalent(expected, reparsed.by_ref()) || !reparsed.complete() {
         return None;
     }
     let mut unused_names: Vec<Vec<u8>> = removed_names

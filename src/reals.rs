@@ -56,7 +56,7 @@ use std::collections::{HashMap, HashSet};
 use lopdf::{Document, Object};
 
 use crate::deflate::{deflate_level9, inflate_capped};
-use crate::limits::{token_count, MAX_LOAD_STREAM_BYTES, MAX_OBJSTM_TOKENS};
+use crate::limits::{objstm_token_limit, token_count, MAX_LOAD_STREAM_BYTES};
 use crate::serialize::find_sub;
 use crate::MAX_REDEFLATE_BYTES;
 
@@ -111,7 +111,7 @@ impl RealLiterals {
 /// simply contributes nothing: the reals inside it are then left as lopdf
 /// writes them, which is the behaviour without this pass at all.
 /// `None` when the object streams hold more tokens than
-/// [`MAX_OBJSTM_TOKENS`]: the document must not be parsed.
+/// [`objstm_token_limit`]: the document must not be parsed.
 pub(crate) fn capture(input: &[u8]) -> Option<RealLiterals> {
     let mut exact: HashMap<u32, (f64, Vec<u8>)> = HashMap::new();
     let mut poisoned: HashSet<u32> = HashSet::new();
@@ -149,15 +149,16 @@ pub(crate) fn capture(input: &[u8]) -> Option<RealLiterals> {
     };
 
     scan_reals(input, true, &mut note);
+    let limit = objstm_token_limit(input.len());
     let mut tokens = 0usize;
     visit_objstm_payloads(input, |payload| {
-        tokens = tokens.saturating_add(token_count(payload, MAX_OBJSTM_TOKENS));
-        if tokens <= MAX_OBJSTM_TOKENS {
+        tokens = tokens.saturating_add(token_count(payload, limit));
+        if tokens <= limit {
             scan_reals(payload, false, &mut note);
         }
-        tokens <= MAX_OBJSTM_TOKENS
+        tokens <= limit
     });
-    if tokens > MAX_OBJSTM_TOKENS {
+    if tokens > limit {
         return None;
     }
 

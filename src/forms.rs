@@ -20,9 +20,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 
-use crate::limits::{decode_content, decode_content_strict};
+use crate::limits::StrictContent;
 use crate::resolve;
 
 /// Depth bound for the field-tree walk and the `/Parent` climb.
@@ -693,7 +694,7 @@ fn draws_ink(doc: &Document, ap_id: ObjectId) -> bool {
     let Ok(content) = stream.decompressed_content() else {
         return true;
     };
-    decode_content(&content).is_none_or(|parsed| !parsed.operations.is_empty())
+    Content::decode_iter(&content).next().is_some()
 }
 
 /// Whether an appearance stream can be drawn once `/AcroForm /DR` is gone.
@@ -717,11 +718,9 @@ fn appearance_is_self_contained(doc: &Document, ap_id: ObjectId) -> bool {
     let Ok(content) = stream.decompressed_content() else {
         return false;
     };
-    let Some(parsed) = decode_content(&content) else {
-        return false;
-    };
-    !parsed.operations.iter().any(|op| {
-        match op.operator.as_str() {
+    Content::decode_iter(&content).all(|op| {
+        let Ok(op) = op else { return false };
+        !match op.operator.as_str() {
             // Font, XObject, ext-gstate, shading, marked-content property
             // list: every one of these is a lookup into `/Resources`.
             "Tf" | "Do" | "gs" | "sh" | "BDC" | "DP" => true,
@@ -903,12 +902,13 @@ fn own_or_inherited_value<'a>(doc: &'a Document, widget: &'a Dictionary) -> Opti
 /// prepended before it is not the one the appended `Q` pops.
 fn content_is_spliceable(doc: &Document, page_id: ObjectId) -> bool {
     let bytes = doc.get_page_content(page_id);
-    let Some(parsed) = decode_content_strict(&bytes) else {
+    let Some(content) = StrictContent::new(&bytes) else {
         return false;
     };
+    let mut ops = content.ops();
     let mut depth = 0i64;
     let mut in_text = false;
-    for op in &parsed.operations {
+    for op in ops.by_ref() {
         match op.operator.as_str() {
             "BI" => return false,
             "q" => depth += 1,
@@ -925,7 +925,7 @@ fn content_is_spliceable(doc: &Document, page_id: ObjectId) -> bool {
             _ => {}
         }
     }
-    depth == 0 && !in_text
+    ops.complete() && depth == 0 && !in_text
 }
 
 /// `q <A> cm /Name Do Q` for each burn, prefixed by the `Q` that closes the

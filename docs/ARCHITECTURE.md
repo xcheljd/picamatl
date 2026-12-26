@@ -54,7 +54,7 @@ proven by deriving lopdf's file key from it again), file key and first
 `is_encrypted()` checks guarded ciphertext bytes and could never fire.
 
 **Declines on the loaded document.** Before lopdf parses anything, the
-object streams are counted in tokens (`limits::MAX_OBJSTM_TOKENS`) and lopdf
+object streams are counted in tokens (`limits::objstm_token_limit`) and lopdf
 gets a per-stream cap. After loading, the input comes back unchanged when a
 page's `/Contents` did not load, or when anything reachable from the trailer
 refers to an object the cross-reference data lists as in use but lopdf

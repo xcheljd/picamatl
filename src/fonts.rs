@@ -51,11 +51,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use subsetter::GlyphRemapper;
 
 use crate::deflate::{deflate_level9, inflate_capped};
+use crate::limits::StrictContent;
 use crate::{cffhint, cffmerge, encodings, resolve, truetype, type1, FilterClass};
 
 /// Recursion bound for the form/pattern/Type3 walk (depth of nested streams).
@@ -1156,10 +1156,11 @@ impl<'a> Walker<'a> {
 
         // Strict parsing: the lenient `Content::decode` silently drops a
         // trailing unparseable region, which could hide show operators.
-        let Some(parsed) = decode_content_strict(content) else {
+        let Some(parsed) = strict_glyph_content(content) else {
             self.abort();
             return fallback;
         };
+        let mut ops = parsed.ops();
 
         let mut current = CurrentFont::Unset;
         // The text font is graphics state (PDF 32000-1 §8.4, §9.3.1): `q`
@@ -1168,7 +1169,8 @@ impl<'a> Walker<'a> {
         // `q`/`Q` pair — and subsetting would then drop glyphs the restored
         // font really draws.
         let mut saved: Vec<CurrentFont> = Vec::new();
-        for op in &parsed.operations {
+        for op in ops.by_ref() {
+            let operands = &op.operands;
             match op.operator.as_str() {
                 "q" => saved.push(current.clone()),
                 // An unbalanced `Q` has nothing to restore; falling back to
@@ -1176,7 +1178,7 @@ impl<'a> Walker<'a> {
                 // since any show before the next `Tf` then aborts the walk.
                 "Q" => current = saved.pop().unwrap_or(CurrentFont::Unset),
                 "Tf" => {
-                    let Some(Object::Name(name)) = op.operands.first() else {
+                    let Some(Object::Name(name)) = operands.first() else {
                         self.abort();
                         return fallback;
                     };
@@ -1188,15 +1190,15 @@ impl<'a> Walker<'a> {
                     fallback |= from_fallback;
                     current = self.classify_font(font);
                 }
-                "Tj" | "'" => match op.operands.first() {
+                "Tj" | "'" => match operands.first() {
                     Some(Object::String(s, _)) => self.record_show(&current, s),
                     _ => self.abort(),
                 },
-                "\"" => match op.operands.get(2) {
+                "\"" => match operands.get(2) {
                     Some(Object::String(s, _)) => self.record_show(&current, s),
                     _ => self.abort(),
                 },
-                "TJ" => match op.operands.first() {
+                "TJ" => match operands.first() {
                     Some(Object::Array(items)) => {
                         for item in items {
                             match item {
@@ -1221,6 +1223,9 @@ impl<'a> Walker<'a> {
             if self.aborted {
                 return fallback;
             }
+        }
+        if !ops.complete() {
+            self.abort();
         }
         fallback
     }
@@ -2467,9 +2472,8 @@ fn plan_type1_group(
 /// arity is removed, and neither operator shows text or selects a font, so
 /// the operation sequence the walker inspects is unchanged. Every other
 /// parse failure still declines, exactly as before.
-fn decode_content_strict(content: &[u8]) -> Option<Content> {
-    let body = strip_type3_metrics(content).unwrap_or(content);
-    crate::limits::decode_content_strict(body)
+fn strict_glyph_content(content: &[u8]) -> Option<StrictContent> {
+    StrictContent::new(strip_type3_metrics(content).unwrap_or(content))
 }
 
 /// Split off a leading `wx wy d0` / `wx wy llx lly urx ury d1` prefix,
@@ -2529,6 +2533,8 @@ fn is_number(token: &[u8]) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use lopdf::content::Content;
+
     use super::*;
     use crate::{optimize, optimize_with_options, OptimizeOptions};
     use lopdf::content::Operation;
@@ -3456,16 +3462,18 @@ pub(crate) mod tests {
         // A char proc that ends at `d1` now parses too.
         assert!(Content::decode_strict(b"0.277832 0 0 0 0 0 d1\n").is_ok());
 
-        let parsed = decode_content_strict(&charproc).expect("d1 prefix split off");
-        let ops: Vec<&str> = parsed
-            .operations
-            .iter()
-            .map(|o| o.operator.as_str())
-            .collect();
-        assert_eq!(ops, ["BT", "Tf", "Tj", "ET"]);
+        let parsed = strict_glyph_content(&charproc).expect("d1 prefix split off");
+        let mut ops = parsed.ops();
+        let names: Vec<String> = ops.by_ref().map(|o| o.operator).collect();
+        assert!(ops.complete());
+        assert_eq!(names, ["BT", "Tf", "Tj", "ET"]);
         // Still strict about everything else.
-        assert!(decode_content_strict(b"(unterminated").is_none());
-        assert!(decode_content_strict(b"0 0 0 0 0 0 d1 (unterminated").is_none());
+        for bad in [&b"(unterminated"[..], b"0 0 0 0 0 0 d1 (unterminated"] {
+            let parsed = strict_glyph_content(bad).unwrap();
+            let mut ops = parsed.ops();
+            ops.by_ref().for_each(drop);
+            assert!(!ops.complete());
+        }
     }
 
     #[test]
