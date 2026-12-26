@@ -42,7 +42,33 @@
 //!   cross-reference section is rebuilt with the new offsets plus
 //!   `/Encrypt`. The trailer `/ID` is the output's own (it is the input's:
 //!   picamatl keeps `/ID`), and is checked to match the first `/ID` string
-//!   the file key was derived from.
+//!   the file key was derived from;
+//! * the document catalog is lifted out of its object stream and written as
+//!   a top-level object, its strings encrypted under its own object key
+//!   ([`lift_catalog`]). Everything else stays packed.
+//!
+//! # The catalog stays out of object streams
+//!
+//! Measured on an iPhone and an iPad (Apple PDFKit, 2026-12-25): an encrypted
+//! file whose catalog sits in an object stream opens as BLANK pages, under
+//! RC4 and AES alike. One-page variants with byte-identical streams isolated
+//! it to that one object: with the catalog at top level, the information
+//! dictionary, the page tree and the page may all stay packed. No reader in
+//! the local checks notices (poppler, PDFium, Ghostscript, pdf.js and qpdf
+//! render both layouts), so a clean local run is no evidence here; the rule
+//! is enforced by [`proves_out`] instead. The PDF Association's errata to ISO
+//! 32000-2:2020 state it too: 7.5.7 adds "the document catalog [...] in an
+//! encrypted document" to the objects that shall not be stored in an object
+//! stream. ISO 32000-1:2008 7.5.7 does not (it bars the catalog in linearized
+//! files only). Its other entries hold here already: streams and objects of
+//! a non-zero generation are never packed, the `/Encrypt` dictionary is
+//! written at top level, and an object stream's `/Length` is direct.
+//!
+//! lopdf's writer packs every catalog and has no setting for it, so the
+//! catalog is moved here, on the finished bytes. That keeps the change inside
+//! the encrypted path (the unencrypted one cannot move by a byte), keeps the
+//! restored real literals, and leaves the proof as it was: the lifted object
+//! must decrypt to the plaintext file's catalog.
 //!
 //! The result is then loaded back with lopdf, which decrypts it with the
 //! empty password like any other input: the encryption parameters and the
@@ -53,10 +79,13 @@
 
 use lopdf::encryption::encrypt_object;
 use lopdf::xref::{XrefEntry, XrefType};
-use lopdf::{Dictionary, Document, EncryptionState, Object, ObjectId, StringFormat, Writer};
+use lopdf::{
+    Dictionary, Document, EncryptionState, Object, ObjectId, Stream, StringFormat, Writer,
+};
 
+use crate::deflate::{deflate_level9, deflate_zopfli, inflate_capped};
 use crate::serialize::{compress_xref_stream, find_sub};
-use crate::DeflateBackend;
+use crate::{DeflateBackend, MAX_REDEFLATE_BYTES};
 
 /// What to do with an input, decided once by [`decide`].
 pub(crate) enum Decision {
@@ -410,6 +439,139 @@ pub(crate) fn reencrypt(plain: &[u8], plan: &Plan, backend: DeflateBackend) -> O
         _ => return None,
     }
 
+    let lifted = lift_catalog(&doc, backend)?;
+    let out = write_encrypted(plain, &doc, plan, lifted.as_ref(), backend)?;
+    proves_out(&out, &doc, plan).then_some(out)
+}
+
+/// The catalog taken out of its object stream: what [`write_encrypted`]
+/// writes in place of that stream. Plaintext, framed as lopdf's writer does.
+struct Lifted {
+    catalog: ObjectId,
+    /// The catalog as an indirect object of its own.
+    catalog_span: Vec<u8>,
+    /// The object stream it was in, and its index there.
+    container: u32,
+    index: u16,
+    /// That object stream without the catalog; `None` when the catalog was
+    /// its only member and the stream goes away.
+    rest: Option<(Vec<u8>, Object)>,
+}
+
+/// Take the catalog of the plaintext file `doc` out of its object stream (see
+/// the module docs for why). `Some(None)` when it already is a top-level
+/// object, `None` when the object stream is not shaped the way this crate
+/// writes one.
+///
+/// The members' bytes are moved, never re-serialized, so real literals
+/// `reals::restore` put back survive.
+fn lift_catalog(doc: &Document, backend: DeflateBackend) -> Option<Option<Lifted>> {
+    let catalog = doc.trailer.get(b"Root").ok()?.as_reference().ok()?;
+    let (container, index) = match *doc.reference_table.get(catalog.0)? {
+        XrefEntry::Compressed { container, index } => (container, index),
+        XrefEntry::Normal { .. } => return Some(None),
+        _ => return None,
+    };
+    let Object::Stream(stream) = doc.objects.get(&(container, 0))? else {
+        return None;
+    };
+    let (table, bodies) = read_object_stream(stream)?;
+
+    let mut catalog_span = None;
+    let mut new_header = String::with_capacity(16 * table.len());
+    let mut new_bodies: Vec<u8> = Vec::with_capacity(bodies.len());
+    let mut members = 0i64;
+    for (i, &(id, start)) in table.iter().enumerate() {
+        // Contiguous, ascending slices: a separator travels with its body.
+        let end = table.get(i + 1).map_or(bodies.len(), |next| next.1);
+        let body = bodies.get(start..end)?;
+        if i == usize::from(index) {
+            if id != catalog.0 {
+                return None;
+            }
+            let mut span = format!("{} 0 obj\n", catalog.0).into_bytes();
+            span.extend_from_slice(body.trim_ascii_end());
+            span.extend_from_slice(b"\nendobj\n");
+            catalog_span = Some(span);
+        } else {
+            new_header.push_str(&format!("{id} {} ", new_bodies.len()));
+            new_bodies.extend_from_slice(body);
+            members += 1;
+        }
+    }
+
+    let rest = if members == 0 {
+        None
+    } else {
+        let mut dict = Dictionary::new();
+        dict.set("Type", Object::Name(b"ObjStm".to_vec()));
+        dict.set("N", members);
+        dict.set("First", new_header.len() as i64);
+        dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
+        let mut payload = new_header.into_bytes();
+        payload.append(&mut new_bodies);
+        let mut deflated = deflate_level9(&payload)?;
+        if backend == DeflateBackend::Zopfli {
+            deflated = deflate_zopfli(&payload)
+                .filter(|z| z.len() < deflated.len())
+                .unwrap_or(deflated);
+        }
+        // `Stream::new` sets `/Length`.
+        let stream = Stream::new(dict, deflated);
+        let mut span = format!("{container} 0 obj\n").into_bytes();
+        Writer::write_object(&mut span, &Object::Dictionary(stream.dict.clone())).ok()?;
+        span.extend_from_slice(b"stream\n");
+        span.extend_from_slice(&stream.content);
+        span.extend_from_slice(STREAM_TAIL);
+        Some((span, Object::Stream(stream)))
+    };
+    Some(Some(Lifted {
+        catalog,
+        catalog_span: catalog_span?,
+        container,
+        index,
+        rest,
+    }))
+}
+
+/// An object stream's members: object number, offset.
+type OffsetTable = Vec<(u32, usize)>;
+
+/// The offset table of an object stream shaped the way this crate writes one (Flate, no predictor, no `/Extends`, first member at
+/// offset 0), and the bytes from `/First` on, which the offsets count from.
+fn read_object_stream(stream: &Stream) -> Option<(OffsetTable, Vec<u8>)> {
+    let int = |key: &[u8]| usize::try_from(stream.dict.get(key).ok()?.as_i64().ok()?).ok();
+    if !matches!(stream.dict.get(b"Filter"), Ok(Object::Name(n)) if n == b"FlateDecode")
+        || stream.dict.has(b"DecodeParms")
+        || stream.dict.has(b"Extends")
+    {
+        return None;
+    }
+    let mut payload = inflate_capped(&stream.content, MAX_REDEFLATE_BYTES)?;
+    let first = int(b"First")?;
+    let mut numbers = std::str::from_utf8(payload.get(..first)?)
+        .ok()?
+        .split_ascii_whitespace();
+    let mut table = Vec::new();
+    while let Some(id) = numbers.next() {
+        table.push((id.parse().ok()?, numbers.next()?.parse().ok()?));
+    }
+    if table.len() != int(b"N")? || table.first()?.1 != 0 {
+        return None;
+    }
+    payload.drain(..first);
+    Some((table, payload))
+}
+
+/// The encrypted file: `plain` object by object, with `lifted` (when given)
+/// in place of the object stream that held the catalog. Not proven yet.
+fn write_encrypted(
+    plain: &[u8],
+    doc: &Document,
+    plan: &Plan,
+    lifted: Option<&Lifted>,
+    backend: DeflateBackend,
+) -> Option<Vec<u8>> {
     let xref_at = startxref(plain)?;
     let stream_xref = matches!(
         doc.reference_table.cross_reference_type,
@@ -445,11 +607,22 @@ pub(crate) fn reencrypt(plain: &[u8], plan: &Plan, backend: DeflateBackend) -> O
 
     let mut out: Vec<u8> = Vec::with_capacity(plain.len() + plain.len() / 16 + 1024);
     out.extend_from_slice(plain.get(..first)?);
-    let mut offsets: Vec<(u32, u16, usize)> = Vec::with_capacity(normal.len());
+    let mut offsets: Vec<(u32, u16, usize)> = Vec::with_capacity(normal.len() + 1);
+    if let Some(l) = lifted {
+        // First in the file, the layout the device test passed with.
+        offsets.push((l.catalog.0, l.catalog.1, out.len()));
+        let object = doc.objects.get(&l.catalog)?;
+        encrypt_span(&mut out, &l.catalog_span, l.catalog, object, &plan.state)?;
+    }
     for (i, &(offset, id, generation)) in normal.iter().enumerate() {
         let end = normal.get(i + 1).map_or(xref_at, |n| n.0);
-        let span = plain.get(offset..end)?;
-        let object = doc.objects.get(&(id, generation))?;
+        let (span, object) = match lifted {
+            Some(l) if l.container == id => match &l.rest {
+                Some((span, object)) => (span.as_slice(), object),
+                None => continue,
+            },
+            _ => (plain.get(offset..end)?, doc.objects.get(&(id, generation))?),
+        };
         offsets.push((id, generation, out.len()));
         encrypt_span(&mut out, span, (id, generation), object, &plan.state)?;
     }
@@ -460,6 +633,20 @@ pub(crate) fn reencrypt(plain: &[u8], plan: &Plan, backend: DeflateBackend) -> O
     let mut entries = doc.reference_table.entries.clone();
     if let Some(id) = old_xref_id {
         entries.remove(&id);
+    }
+    if let Some(l) = lifted {
+        // The members after the catalog move up by one. (The catalog's own
+        // row is replaced below, with the other new offsets.)
+        for entry in entries.values_mut() {
+            if let XrefEntry::Compressed { container, index } = entry {
+                if *container == l.container && *index > l.index {
+                    *index -= 1;
+                }
+            }
+        }
+        if l.rest.is_none() {
+            entries.remove(&l.container);
+        }
     }
     let max_id = entries.keys().copied().max().unwrap_or(0);
     // The /Encrypt dictionary: never encrypted, never in an object stream.
@@ -536,14 +723,15 @@ pub(crate) fn reencrypt(plain: &[u8], plan: &Plan, backend: DeflateBackend) -> O
         Writer::write_object(&mut out, &Object::Dictionary(trailer)).ok()?;
     }
     out.extend_from_slice(format!("\nstartxref\n{new_xref_at}\n%%EOF").as_bytes());
-    let out = if stream_xref {
+    Some(if stream_xref {
         compress_xref_stream(out, backend)
     } else {
         out
-    };
-
-    proves_out(&out, &doc, plan).then_some(out)
+    })
 }
+
+/// What lopdf's writer puts after a stream's payload.
+const STREAM_TAIL: &[u8] = b"\nendstream \nendobj\n";
 
 /// Write one indirect object, encrypted. `span` is its plaintext bytes as
 /// lopdf's writer framed them (`N G obj\n...endobj\n`), `object` its parsed
@@ -565,7 +753,7 @@ fn encrypt_span(
 
     match (object, &encrypted) {
         (Object::Stream(plain), Object::Stream(enc)) => {
-            let tail: &[u8] = b"\nendstream \nendobj\n";
+            let tail = STREAM_TAIL;
             let content_end = span.len().checked_sub(tail.len())?;
             if &span[content_end..] != tail {
                 return None;
@@ -843,9 +1031,41 @@ fn write_classic_xref(
     Some(())
 }
 
+/// Whether the trailer's `/Root` names an object with an offset of its own (a
+/// type 1 cross-reference entry), not one packed in an object stream.
+fn catalog_is_top_level(doc: &Document) -> bool {
+    let root = doc.trailer.get(b"Root").and_then(Object::as_reference);
+    root.is_ok_and(|id| {
+        matches!(doc.reference_table.get(id.0),
+            Some(XrefEntry::Normal { generation, .. }) if *generation == id.1)
+    })
+}
+
+/// Whether every type 2 cross-reference row names the object its object stream
+/// holds at that index. lopdf finds packed objects by the stream's own offset
+/// table and never looks at the row's index; other readers do.
+fn packed_rows_hold(doc: &Document) -> bool {
+    let mut tables = std::collections::BTreeMap::new();
+    doc.reference_table.entries.iter().all(|(&id, entry)| {
+        let XrefEntry::Compressed { container, index } = *entry else {
+            return true;
+        };
+        let table = tables.entry(container).or_insert_with(|| {
+            let stream = doc.objects.get(&(container, 0))?.as_stream().ok()?;
+            Some(read_object_stream(stream)?.0)
+        });
+        table
+            .as_ref()
+            .and_then(|t| t.get(usize::from(index)))
+            .is_some_and(|member| member.0 == id)
+    })
+}
+
 /// The decode-back proof: lopdf decrypts `out` with the empty password, with
 /// the input's parameters and file key, to exactly the plaintext file's
-/// objects and trailer.
+/// objects and trailer. An output whose catalog is inside an object stream
+/// fails: it decrypts correctly and still opens blank in Apple's viewer (see
+/// the module docs).
 fn proves_out(out: &[u8], plain: &Document, plan: &Plan) -> bool {
     let Ok(back) = Document::load_mem(out) else {
         return false;
@@ -870,7 +1090,7 @@ fn proves_out(out: &[u8], plain: &Document, plan: &Plan) -> bool {
             }
         }
     }
-    if !same_state(state, &plan.state) {
+    if !same_state(state, &plan.state) || !catalog_is_top_level(&back) || !packed_rows_hold(&back) {
         return false;
     }
     let is_container = |o: &Object| matches!(o, Object::Stream(s) if s.dict.has_type(b"ObjStm") || s.dict.has_type(b"XRef"));
@@ -1189,6 +1409,280 @@ pub(crate) mod tests {
             );
             let twice = optimize_with_options(&once, OptimizeOptions::default());
             assert_eq!(twice, once, "{variant:?}");
+        }
+    }
+
+    /// [`rewritable_pdf`] with a catalog that carries a string (`/Lang`) and
+    /// a number to patch into a real literal an f32 cannot hold.
+    fn catalog_with_string_and_real() -> Vec<u8> {
+        let mut doc = Document::load_mem(&rewritable_pdf()).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let catalog = doc.catalog_mut().unwrap();
+        catalog.set("Lang", Object::string_literal("en-US (catalog)"));
+        catalog.set(
+            "OpenAction",
+            Object::Array(vec![
+                page.into(),
+                "XYZ".into(),
+                0.into(),
+                841_919_981.into(),
+                0.into(),
+            ]),
+        );
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    /// `(container, index)` of the packed objects, and the `/Root` id.
+    fn packed_rows(pdf: &[u8]) -> (BTreeMap<u32, (u32, u16)>, ObjectId) {
+        let doc = Document::load_mem(pdf).unwrap();
+        let rows = doc
+            .reference_table
+            .entries
+            .iter()
+            .filter_map(|(&id, e)| match *e {
+                XrefEntry::Compressed { container, index } => Some((id, (container, index))),
+                _ => None,
+            })
+            .collect();
+        let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        (rows, root)
+    }
+
+    /// Apple's PDF viewer shows blank pages for an encrypted file whose
+    /// catalog is inside an object stream (measured 2026-12-25). Every
+    /// variant and both deflate backends must write it at top level, and
+    /// keep packing the rest.
+    #[test]
+    fn encrypted_output_keeps_the_catalog_out_of_object_streams() {
+        let plain = catalog_with_string_and_real();
+        for variant in ALL_SUPPORTED {
+            let mut input = encrypt_pdf(&plain, variant, "");
+            // Numbers are not encrypted: patch the literal in at equal length.
+            let at = find_sub(&input, b"841919981", 0).expect("premise: placeholder");
+            input[at..at + 9].copy_from_slice(b"841.91998");
+            for backend in [DeflateBackend::Zlib, DeflateBackend::Zopfli] {
+                let what = format!("{variant:?} {backend:?}");
+                let options = OptimizeOptions::default().with_deflate_backend(backend);
+                let out = optimize_with_options(&input, options);
+                assert!(out.len() < input.len(), "{what}: must be a real rewrite");
+                assert_eq!(params(&out), params(&input), "{what}");
+
+                let (packed, root) = packed_rows(&out);
+                assert!(
+                    !packed.contains_key(&root.0),
+                    "{what}: the catalog {root:?} is inside an object stream"
+                );
+                let doc = Document::load_mem(&out).unwrap();
+                let XrefEntry::Normal { offset, .. } = doc.reference_table.get(root.0).unwrap()
+                else {
+                    panic!("{what}: /Root is not a type 1 entry");
+                };
+                let head = format!("{} 0 obj\n<<", root.0);
+                assert!(out[*offset as usize..].starts_with(head.as_bytes()));
+                assert!(packed.len() >= 3, "{what}: the rest stays packed");
+
+                // Its string is encrypted (under its own key: it decrypts),
+                // its restored literal is not rounded.
+                let catalog = doc.catalog().unwrap();
+                assert_eq!(
+                    catalog.get(b"Lang").unwrap().as_str().unwrap(),
+                    b"en-US (catalog)",
+                    "{what}"
+                );
+                assert!(find_sub(&out, b"en-US", 0).is_none(), "{what}: plaintext");
+                assert!(find_sub(&out, b"841.91998", 0).is_some(), "{what}: literal");
+
+                assert_eq!(optimize_with_options(&out, options), out, "{what}: pass 2");
+            }
+        }
+    }
+
+    /// `pdf` saved in the clear with at most `per_stream` objects in each
+    /// object stream.
+    fn packed_plain(pdf: &[u8], per_stream: usize) -> Vec<u8> {
+        let mut doc = Document::load_mem(pdf).unwrap();
+        let options = lopdf::SaveOptions::builder()
+            .use_object_streams(true)
+            .use_xref_streams(true)
+            .max_objects_per_stream(per_stream)
+            .compression_level(9)
+            .build();
+        let mut out = Vec::new();
+        doc.save_with_options(&mut out, options).unwrap();
+        out
+    }
+
+    fn plan_of(input: &[u8]) -> Plan {
+        match decide(&Document::load_mem(input).unwrap(), input) {
+            Decision::Reencrypt(plan) => *plan,
+            _ => panic!("premise: a supported encrypted input"),
+        }
+    }
+
+    /// The layout Apple's viewer shows blank: the catalog left in its object
+    /// stream, everything else as `reencrypt` writes it.
+    fn encrypted_with_packed_catalog(variant: Variant) -> (Vec<u8>, Vec<u8>, Plan) {
+        let input = encrypt_pdf(&catalog_with_string_and_real(), variant, "");
+        let plan = plan_of(&input);
+        // Decrypted by the load, so this is the plaintext file.
+        let plain = packed_plain(&input, 65_535);
+        let doc = Document::load_mem(&plain).unwrap();
+        let out = write_encrypted(&plain, &doc, &plan, None, DeflateBackend::Zlib).unwrap();
+        let (packed, root) = packed_rows(&out);
+        assert!(packed.contains_key(&root.0), "premise: catalog packed");
+        (out, plain, plan)
+    }
+
+    #[test]
+    fn the_proof_rejects_a_packed_catalog() {
+        for variant in ALL_SUPPORTED {
+            let (bad, plain, plan) = encrypted_with_packed_catalog(variant);
+            let doc = Document::load_mem(&plain).unwrap();
+            assert!(!proves_out(&bad, &doc, &plan), "{variant:?}");
+            // Control: the same file with only the catalog moved passes.
+            let good = reencrypt(&plain, &plan, DeflateBackend::Zlib).unwrap();
+            assert!(proves_out(&good, &doc, &plan), "{variant:?}: control");
+        }
+    }
+
+    /// An input that arrives with its catalog in an object stream comes out
+    /// with it at top level.
+    #[test]
+    fn a_packed_catalog_in_the_input_is_lifted_in_the_output() {
+        for variant in ALL_SUPPORTED {
+            let (input, _, _) = encrypted_with_packed_catalog(variant);
+            for backend in [DeflateBackend::Zlib, DeflateBackend::Zopfli] {
+                let options = OptimizeOptions::default().with_deflate_backend(backend);
+                let out = optimize_with_options(&input, options);
+                assert!(out.len() < input.len(), "{variant:?}: a real rewrite");
+                assert_eq!(params(&out), params(&input), "{variant:?}");
+                let (packed, root) = packed_rows(&out);
+                assert!(!packed.contains_key(&root.0), "{variant:?} {backend:?}");
+                assert!(!packed.is_empty(), "{variant:?}: the rest stays packed");
+                assert_eq!(optimize_with_options(&out, options), out, "{variant:?}");
+            }
+        }
+    }
+
+    /// Several object streams: only the one holding the catalog changes, and
+    /// it goes away when the catalog was its only member. Every object must
+    /// still be found at its (container, index).
+    #[test]
+    fn lifting_the_catalog_with_several_object_streams() {
+        let input = encrypt_pdf(&catalog_with_string_and_real(), Variant::R4Aes, "");
+        let plan = plan_of(&input);
+        for per_stream in [1, 2, 3, 65_535] {
+            let plain = packed_plain(&input, per_stream);
+            let (before, root) = packed_rows(&plain);
+            let (container, index) = before[&root.0];
+            for backend in [DeflateBackend::Zlib, DeflateBackend::Zopfli] {
+                let out = reencrypt(&plain, &plan, backend)
+                    .unwrap_or_else(|| panic!("{per_stream} per stream: declined"));
+                let (after, _) = packed_rows(&out);
+                let mut want = before.clone();
+                want.remove(&root.0);
+                for row in want.values_mut() {
+                    if row.0 == container && row.1 > index {
+                        row.1 -= 1;
+                    }
+                }
+                assert_eq!(after, want, "{per_stream} per stream");
+                let doc = Document::load_mem(&out).unwrap();
+                assert_eq!(
+                    doc.objects.contains_key(&(container, 0)),
+                    want.values().any(|row| row.0 == container),
+                    "{per_stream} per stream: no empty object stream"
+                );
+                // Strictly: the header of each stream names its members in
+                // cross-reference order, at offsets that parse to them.
+                for (&id, &(container, index)) in &after {
+                    let Object::Stream(s) = &doc.objects[&(container, 0)] else {
+                        panic!("container {container}")
+                    };
+                    let data = s.decompressed_content().unwrap();
+                    let first = s.dict.get(b"First").unwrap().as_i64().unwrap() as usize;
+                    let header: Vec<usize> = std::str::from_utf8(&data[..first])
+                        .unwrap()
+                        .split_ascii_whitespace()
+                        .map(|t| t.parse().unwrap())
+                        .collect();
+                    assert_eq!(
+                        header.len() as i64,
+                        2 * s.dict.get(b"N").unwrap().as_i64().unwrap()
+                    );
+                    let at = 2 * usize::from(index);
+                    assert_eq!(header[at], id as usize);
+                    let mut want = Vec::new();
+                    Writer::write_object(&mut want, &doc.objects[&(id, 0)]).unwrap();
+                    assert!(data[first + header[at + 1]..].starts_with(&want), "{id}");
+                }
+            }
+        }
+    }
+
+    /// A type 2 row with a wrong index loads fine in lopdf (it reads the
+    /// stream's own table); the proof must see it.
+    #[test]
+    fn the_proof_rejects_a_wrong_object_stream_index() {
+        let input = encrypt_pdf(&catalog_with_string_and_real(), Variant::R4Aes, "");
+        let plan = plan_of(&input);
+        let plain = packed_plain(&input, 65_535);
+        let doc = Document::load_mem(&plain).unwrap();
+        let lifted = lift_catalog(&doc, DeflateBackend::Zlib).unwrap().unwrap();
+        // The catalog moved, but the rows after it not decremented.
+        let stale = Lifted {
+            index: u16::MAX,
+            ..lifted
+        };
+        let bad = write_encrypted(&plain, &doc, &plan, Some(&stale), DeflateBackend::Zlib).unwrap();
+        let back = Document::load_mem(&bad).unwrap();
+        assert!(
+            catalog_is_top_level(&back),
+            "premise: only the index is off"
+        );
+        assert_eq!(back.get_pages().len(), 1, "premise: lopdf does not notice");
+        assert!(!proves_out(&bad, &doc, &plan));
+    }
+
+    /// An object stream not shaped the way this crate writes one declines.
+    #[test]
+    fn lift_catalog_declines_a_malformed_object_stream() {
+        let input = encrypt_pdf(&catalog_with_string_and_real(), Variant::R2, "");
+        let plain = packed_plain(&input, 65_535);
+        let (packed, root) = packed_rows(&plain);
+        let container = packed[&root.0].0;
+        let good = Document::load_mem(&plain).unwrap();
+        assert!(matches!(
+            lift_catalog(&good, DeflateBackend::Zlib),
+            Some(Some(_))
+        ));
+        let break_with = |edit: &dyn Fn(&mut Stream)| {
+            let mut doc = good.clone();
+            let Some(Object::Stream(s)) = doc.objects.get_mut(&(container, 0)) else {
+                panic!("container")
+            };
+            edit(s);
+            lift_catalog(&doc, DeflateBackend::Zlib).is_none()
+        };
+        assert!(break_with(&|s| s.dict.set("N", 1)));
+        assert!(break_with(&|s| s.dict.set("First", 1i64 << 40)));
+        assert!(break_with(&|s| s.dict.set("First", -1)));
+        assert!(break_with(&|s| s.dict.set("Extends", 1)));
+        assert!(break_with(&|s| {
+            s.dict.remove(b"Filter");
+        }));
+        assert!(break_with(&|s| s.content.truncate(10)));
+        // Descending offsets, and an index that names another object.
+        for header in ["1 9 2 5 ", "8 0 9 1 "] {
+            assert!(break_with(&|s| {
+                let mut data = header.as_bytes().to_vec();
+                data.extend_from_slice(b"<<>> <<>> <<>> ");
+                s.dict.set("N", 2);
+                s.dict.set("First", header.len() as i64);
+                s.set_content(deflate_level9(&data).unwrap());
+            }));
         }
     }
 
