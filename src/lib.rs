@@ -173,7 +173,7 @@ pub mod fuzz_api {
         })
     }
     fn jbig2_encode_bitmap(
-        mut bm: crate::jbig2::Bitmap,
+        bm: crate::jbig2::Bitmap,
         sel: u8,
         at: (i8, i8),
     ) -> Option<(Vec<u8>, crate::jbig2::Bitmap, u32)> {
@@ -183,7 +183,7 @@ pub mod fuzz_api {
         );
         let mut p = crate::jbig2::GenericParams::nominal(sel & 3, sel & 4 != 0);
         p.at[0] = at;
-        let mq = crate::jbig2::encode_generic(&mut bm, &p)?;
+        let mq = crate::jbig2::encode_generic(&bm, &p)?;
         let s = crate::jbig2::embed(w, h, &p, &mq)?;
         Some((s, bm, h))
     }

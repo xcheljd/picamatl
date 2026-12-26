@@ -21,6 +21,10 @@
 //! `0xFF` bytes (the T.88 marker convention), so it always terminates after
 //! exactly `width × height` decisions. Nothing here panics on hostile data.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rayon::prelude::*;
+
 /// Pixel ceiling for one region, the same 2^28 as the bitonal pass's
 /// `MAX_BITONAL_PIXELS`: the decoder allocates `ceil(w / 8) × h` bytes up
 /// front (at most 32 MiB), and refuses anything larger before allocating.
@@ -376,21 +380,6 @@ pub(crate) struct Bitmap {
     pub data: Vec<u8>,
 }
 
-impl Bitmap {
-    #[inline]
-    fn bit(&self, x: isize, y: isize) -> u32 {
-        if x < 0 || y < 0 || x >= self.width as isize || y >= self.height as isize {
-            return 0;
-        }
-        let (x, y) = (x as usize, y as usize);
-        u32::from(self.data[y * self.stride + x / 8] >> (7 - x % 8)) & 1
-    }
-
-    fn row(&self, y: usize) -> &[u8] {
-        &self.data[y * self.stride..(y + 1) * self.stride]
-    }
-}
-
 /// Map PDF sample rows (1 bit, packed, `/Decode [0 1]` sense: 0 = black
 /// under DeviceGray) to a JBIG2 bitmap: bitwise NOT, padding cleared.
 /// `None` when the buffer does not hold exactly `height` rows.
@@ -483,83 +472,167 @@ fn layout(template: u8) -> Layout {
     }
 }
 
-fn run<C: Coder>(bm: &mut Bitmap, p: &GenericParams, coder: &mut C) {
+/// Blank pixels kept on both sides of an unpacked row, so every template and
+/// AT offset (an `i8`) can be read without a bounds decision per pixel.
+const MARGIN: usize = 128;
+
+/// One row as a byte per pixel, with [`MARGIN`] zeros on both sides.
+fn unpack_row(packed: &[u8], width: usize, out: &mut [u8]) {
+    for (pixels, byte) in out[MARGIN..MARGIN + width].chunks_mut(8).zip(packed) {
+        for (i, px) in pixels.iter_mut().enumerate() {
+            *px = (byte >> (7 - i)) & 1;
+        }
+    }
+}
+
+fn pack_row(pixels: &[u8], packed: &mut [u8]) {
+    for (byte, pixels) in packed.iter_mut().zip(pixels.chunks(8)) {
+        *byte = pixels
+            .iter()
+            .enumerate()
+            .fold(0, |acc, (i, px)| acc | (px << (7 - i)));
+    }
+}
+
+/// An AT pixel outside the contiguous windows: row (0 = y-2, 1 = y-1,
+/// 2 = y, anything above read from the packed rows), column, context bit.
+type LooseAt = (isize, isize, u32);
+
+/// The windows of [`layout`], widened by every AT pixel at its nominal place.
+/// There an AT pixel touches its row's window on both counts, position and
+/// context bit, so it costs nothing extra; the others are looked up.
+fn windows(p: &GenericParams) -> ([(isize, u32, u32); 3], Vec<LooseAt>) {
     let lay = layout(p.template);
-    let mut cx = vec![0 as Cx; 1usize << lay.bits];
-    let (w, h) = (bm.width as isize, bm.height as isize);
-    let n_at = p.at_count();
+    let nominal = GenericParams::nominal(p.template, false);
+    let mut rows = lay.rows;
+    let mut loose = Vec::new();
+    for (i, &(x, y)) in p.at[..p.at_count()].iter().enumerate() {
+        let (x, y, shift) = (isize::from(x), isize::from(y), lay.at_shift[i]);
+        if p.at[i] == nominal.at[i] {
+            let (x0, len, low) = &mut rows[(y + 2) as usize];
+            if x == *x0 + *len as isize && shift + 1 == *low {
+                *len += 1;
+                *low = shift;
+                continue;
+            }
+            if x == *x0 - 1 && shift == *low + *len {
+                *x0 = x;
+                *len += 1;
+                continue;
+            }
+        }
+        loose.push((y + 2, x, shift));
+    }
+    (rows, loose)
+}
+
+/// Code every pixel of a `width` x `height` region. The encoder reads the
+/// packed rows from `bits`; the decoder writes them there.
+fn run<C: Coder>(bits: Rows<'_>, width: usize, height: usize, p: &GenericParams, coder: &mut C) {
+    let mut bits = bits;
+    let stride = width.div_ceil(8);
+    let (rows, loose) = windows(p);
+    let [(x2, n2, s2), (x1, n1, s1), (_, n0, _)] = rows;
+    let (m2, m1, m0) = ((1u32 << n2) - 1, (1u32 << n1) - 1, (1u32 << n0) - 1);
+    let mut cx = vec![0 as Cx; 1usize << layout(p.template).bits];
+    let blank = || vec![0u8; width + 2 * MARGIN];
+    let (mut above2, mut above, mut line) = (blank(), blank(), blank());
     let mut ltp = false;
-    for y in 0..h {
+    for y in 0..height {
         if coder.stop() {
             return;
         }
+        if y > 0 {
+            std::mem::swap(&mut above2, &mut above);
+            std::mem::swap(&mut above, &mut line);
+        }
+        let packed = y * stride..(y + 1) * stride;
+        if let Rows::Read(all) = &bits {
+            unpack_row(&all[packed.clone()], width, &mut line);
+        } else {
+            line[MARGIN..MARGIN + width].fill(0);
+        }
         if p.tpgd {
-            let typical = C::ENCODING
-                && if y == 0 {
-                    bm.row(0).iter().all(|&b| b == 0)
-                } else {
-                    bm.row(y as usize) == bm.row(y as usize - 1)
-                };
+            let typical = C::ENCODING && line == above;
             let sltp = coder.code(
                 &mut cx[TPGD_CONTEXT[p.template as usize]],
                 u32::from(typical != ltp),
             );
             ltp ^= sltp == 1;
             if ltp {
-                if !C::ENCODING && y > 0 {
-                    let s = bm.stride;
-                    let yu = y as usize;
-                    bm.data.copy_within((yu - 1) * s..yu * s, yu * s);
+                if let Rows::Write(all) = &mut bits {
+                    line.copy_from_slice(&above);
+                    pack_row(&line[MARGIN..MARGIN + width], &mut all[packed]);
                 }
                 continue;
             }
         }
-        // Rolling windows over the fixed pixels of rows y-2 and y-1, primed
-        // for x = 0 (the pixel at x0 + len - 1 enters on each step).
-        let mut win = [0u32; 2];
-        for (k, wk) in win.iter_mut().enumerate() {
-            let (x0, len, _) = lay.rows[k];
-            for i in 0..len as isize - 1 {
-                *wk = (*wk << 1) | bm.bit(x0 + i, y - 2 + k as isize);
-            }
-        }
+        // Rolling windows over rows y-2 and y-1, primed for x = 0: the pixel
+        // at `x0 + len - 1` enters on each step.
+        let start = |x0: isize, n: u32| (MARGIN as isize + x0 + n as isize - 1) as usize;
+        let prime = |row: &[u8], x0: isize, n: u32| {
+            let end = start(x0, n.max(1));
+            row[end + 1 - n.max(1) as usize..end]
+                .iter()
+                .fold(0u32, |w, &px| (w << 1) | u32::from(px))
+        };
+        let (mut w2, mut w1) = (prime(&above2, x2, n2), prime(&above, x1, n1));
+        let enter2 = &above2[start(x2, n2.max(1))..][..width];
+        let enter1 = &above[start(x1, n1.max(1))..][..width];
         let mut cur = 0u32;
-        let masks = [
-            (1u32 << lay.rows[0].1) - 1,
-            (1u32 << lay.rows[1].1) - 1,
-            (1u32 << lay.rows[2].1) - 1,
-        ];
-        let stride = bm.stride;
-        let row_off = y as usize * stride;
-        for x in 0..w {
-            for (k, wk) in win.iter_mut().enumerate() {
-                let (x0, len, _) = lay.rows[k];
-                *wk =
-                    ((*wk << 1) | bm.bit(x + x0 + len as isize - 1, y - 2 + k as isize)) & masks[k];
+        for x in 0..width {
+            w2 = ((w2 << 1) | u32::from(enter2[x])) & m2;
+            w1 = ((w1 << 1) | u32::from(enter1[x])) & m1;
+            let mut ctx = (w2 << s2) | (w1 << s1) | cur;
+            for &(row, ax, shift) in &loose {
+                let at = (MARGIN + x).wrapping_add_signed(ax);
+                let px = match row {
+                    2 => line[at],
+                    1 => above[at],
+                    0 => above2[at],
+                    _ => bits.pixel(x as isize + ax, y as isize + row - 2, width),
+                };
+                ctx |= u32::from(px) << shift;
             }
-            let mut ctx = (win[0] << lay.rows[0].2) | (win[1] << lay.rows[1].2) | cur;
-            for (i, &(ax, ay)) in p.at[..n_at].iter().enumerate() {
-                ctx |= bm.bit(x + ax as isize, y + ay as isize) << lay.at_shift[i];
+            let v = coder.code(&mut cx[ctx as usize], u32::from(line[MARGIN + x]));
+            if !C::ENCODING {
+                line[MARGIN + x] = v as u8;
             }
-            let xu = x as usize;
-            let bit = u32::from(bm.data[row_off + xu / 8] >> (7 - xu % 8)) & 1;
-            let v = coder.code(&mut cx[ctx as usize], bit);
-            if !C::ENCODING && v == 1 {
-                bm.data[row_off + xu / 8] |= 0x80 >> (xu % 8);
-            }
-            cur = ((cur << 1) | v) & masks[2];
+            cur = ((cur << 1) | v) & m0;
         }
+        if let Rows::Write(all) = &mut bits {
+            pack_row(&line[MARGIN..MARGIN + width], &mut all[packed]);
+        }
+    }
+}
+
+/// The packed rows of the region being coded, `ceil(width / 8)` bytes each.
+enum Rows<'a> {
+    Read(&'a [u8]),
+    Write(&'a mut [u8]),
+}
+
+impl Rows<'_> {
+    /// A pixel more than two rows up, for an AT pixel placed that far.
+    fn pixel(&self, x: isize, y: isize, width: usize) -> u8 {
+        let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+            return 0;
+        };
+        if x >= width {
+            return 0;
+        }
+        let bits = match self {
+            Rows::Read(b) => *b,
+            Rows::Write(b) => &**b,
+        };
+        (bits[y * width.div_ceil(8) + x / 8] >> (7 - x % 8)) & 1
     }
 }
 
 /// Arithmetic-code `bm` as a generic region; returns the MQ data (flushed,
 /// marker-terminated). `None` for invalid parameters.
-///
-/// `bm` is only read: it is borrowed mutably because the decoder writes
-/// through the same coding loop, and borrowing beats cloning a bitmap of up
-/// to 32 MiB per candidate.
 #[cfg(any(test, feature = "fuzzing"))]
-pub(crate) fn encode_generic(bm: &mut Bitmap, p: &GenericParams) -> Option<Vec<u8>> {
+pub(crate) fn encode_generic(bm: &Bitmap, p: &GenericParams) -> Option<Vec<u8>> {
     encode_bounded(bm, p, usize::MAX)
 }
 
@@ -568,12 +641,12 @@ pub(crate) fn encode_generic(bm: &mut Bitmap, p: &GenericParams) -> Option<Vec<u
 /// a give-up means the full data would be longer than `limit`. Otherwise
 /// the result is byte-identical to the unbounded encode, possibly `limit`
 /// bytes or a few more: callers compare lengths themselves.
-fn encode_bounded(bm: &mut Bitmap, p: &GenericParams, limit: usize) -> Option<Vec<u8>> {
+fn encode_bounded(bm: &Bitmap, p: &GenericParams, limit: usize) -> Option<Vec<u8>> {
     if !p.valid() || limit == 0 {
         return None;
     }
     let mut enc = MqEncoder::new(limit);
-    run(bm, p, &mut enc);
+    run(Rows::Read(&bm.data), bm.width, bm.height, p, &mut enc);
     if enc.out.len() >= limit {
         return None;
     }
@@ -604,7 +677,7 @@ pub(crate) fn decode_generic(
         data: vec![0; len],
     };
     let mut dec = MqDecoder::new(data);
-    run(&mut bm, p, &mut dec);
+    run(Rows::Write(&mut bm.data), width, height, p, &mut dec);
     Some(bm)
 }
 
@@ -714,20 +787,18 @@ pub(crate) fn decode_embedded(stream: &[u8], width: u32, height: u32) -> Option<
 
 /// Encode `bm` under each candidate parameter set and return the smallest
 /// embedded stream shorter than `below` bytes that [`decode_embedded`]
-/// reproduces exactly (ties keep the earlier candidate). Only the running
-/// smallest stream is held, and only the winner is decoded back; should it
-/// fail, every candidate is re-run with its own decode-back, so a defect
-/// costs time, never bytes or correctness. `None` when no candidate
-/// verifies under `below`.
+/// reproduces exactly (ties keep the earlier candidate). Only the winner is
+/// decoded back; should it fail, every candidate is re-run with its own
+/// decode-back, so a defect costs time, never bytes or correctness. `None`
+/// when no candidate verifies under `below`.
 ///
-/// Each candidate is encoded under [`encode_bounded`] with the bytes the
-/// running best (or `below`) leaves it, so a candidate stops as soon as it
-/// can no longer win. The result is the same stream an exhaustive search
-/// returns; the bound only saves time, mostly on near-blank images whose
-/// CCITT costs a bit per row while every unbounded candidate codes each
-/// pixel (one 16384 x 16384 blank image: 15.9 s without the bound).
+/// The first candidate runs alone and the rest in parallel, each under
+/// [`encode_bounded`] with the shortest length found so far, so a candidate
+/// stops as soon as it can no longer win. A candidate that only ties is let
+/// through and loses on its index, which makes the result the one an
+/// exhaustive sequential search returns, whatever the scheduling.
 pub(crate) fn encode_best(
-    bm: &mut Bitmap,
+    bm: &Bitmap,
     candidates: &[GenericParams],
     below: usize,
 ) -> Option<Vec<u8>> {
@@ -735,34 +806,35 @@ pub(crate) fn encode_best(
         u32::try_from(bm.width).ok()?,
         u32::try_from(bm.height).ok()?,
     );
-    let mut best: Option<Vec<u8>> = None;
-    for p in candidates {
-        let bound = best.as_ref().map_or(below, Vec::len);
-        let limit = bound.saturating_sub(framing_len(p));
-        let Some(stream) = encode_bounded(bm, p, limit).and_then(|mq| embed(w, h, p, &mq)) else {
-            continue;
+    let search = |verify: bool| {
+        // The longest stream still of interest.
+        let longest = AtomicUsize::new(below.checked_sub(1)?);
+        let encode = |(index, p): (usize, &GenericParams)| {
+            let room = longest.load(Ordering::Relaxed) + 1;
+            let mq = encode_bounded(bm, p, room.saturating_sub(framing_len(p)))?;
+            let stream = embed(w, h, p, &mq)?;
+            if stream.len() >= below
+                || (verify && decode_embedded(&stream, w, h).as_ref() != Some(bm))
+            {
+                return None;
+            }
+            longest.fetch_min(stream.len(), Ordering::Relaxed);
+            Some((stream.len(), index, stream))
         };
-        if stream.len() < bound {
-            best = Some(stream);
-        }
+        let (first, rest) = candidates.split_first()?;
+        let first = encode((0, first));
+        rest.par_iter()
+            .enumerate()
+            .filter_map(|(i, p)| encode((i + 1, p)))
+            .chain(first)
+            .min_by_key(|(len, index, _)| (*len, *index))
+            .map(|(_, _, stream)| stream)
+    };
+    let best = search(false)?;
+    if decode_embedded(&best, w, h).as_ref() == Some(bm) {
+        return Some(best);
     }
-    if let Some(b) = &best {
-        if decode_embedded(b, w, h).as_ref() == Some(&*bm) {
-            return best;
-        }
-    }
-    let mut best: Option<Vec<u8>> = None;
-    for p in candidates {
-        let bound = best.as_ref().map_or(below, Vec::len);
-        let limit = bound.saturating_sub(framing_len(p));
-        let Some(stream) = encode_bounded(bm, p, limit).and_then(|mq| embed(w, h, p, &mq)) else {
-            continue;
-        };
-        if stream.len() < bound && decode_embedded(&stream, w, h).as_ref() == Some(&*bm) {
-            best = Some(stream);
-        }
-    }
-    best
+    search(true)
 }
 
 #[cfg(test)]
@@ -966,9 +1038,9 @@ pub(crate) mod tests {
 
     #[test]
     fn decoder_is_bounded_on_garbage_and_truncation() {
-        let mut bm = text_like(120, 80, 3);
+        let bm = text_like(120, 80, 3);
         let p = GenericParams::nominal(0, true);
-        let s = embed(120, 80, &p, &encode_generic(&mut bm, &p).unwrap()).unwrap();
+        let s = embed(120, 80, &p, &encode_generic(&bm, &p).unwrap()).unwrap();
         // Truncated stream: the framing check refuses it (length mismatch).
         assert!(decode_embedded(&s[..s.len() - 5], 120, 80).is_none());
         // Geometry mismatch.
@@ -990,13 +1062,13 @@ pub(crate) mod tests {
 
     #[test]
     fn encode_best_picks_the_smallest_verified_candidate() {
-        let mut bm = text_like(300, 200, 4);
+        let bm = text_like(300, 200, 4);
         let cands = all_params();
-        let best = encode_best(&mut bm, &cands, usize::MAX).unwrap();
+        let best = encode_best(&bm, &cands, usize::MAX).unwrap();
         // Exhaustive reference: every candidate unbounded, first smallest.
         let mut want: Option<Vec<u8>> = None;
         for p in &cands {
-            let s = embed(300, 200, p, &encode_generic(&mut bm, p).unwrap()).unwrap();
+            let s = embed(300, 200, p, &encode_generic(&bm, p).unwrap()).unwrap();
             assert!(best.len() <= s.len());
             if want.as_ref().is_none_or(|b| s.len() < b.len()) {
                 want = Some(s);
@@ -1009,34 +1081,31 @@ pub(crate) mod tests {
         );
         assert_eq!(decode_embedded(&best, 300, 200).as_ref(), Some(&bm));
         // `below` is strict: the winner's own length excludes it.
-        assert!(encode_best(&mut bm, &cands, best.len()).is_none());
+        assert!(encode_best(&bm, &cands, best.len()).is_none());
         assert_eq!(
-            encode_best(&mut bm, &cands, best.len() + 1).as_ref(),
+            encode_best(&bm, &cands, best.len() + 1).as_ref(),
             Some(&best)
         );
     }
 
     #[test]
     fn bounded_encode_is_exact_or_gives_up() {
-        let mut bm = text_like(257, 90, 9);
+        let bm = text_like(257, 90, 9);
         for p in all_params() {
-            let full = encode_generic(&mut bm, &p).unwrap();
+            let full = encode_generic(&bm, &p).unwrap();
             // A limit above the finished length changes nothing.
-            assert_eq!(
-                encode_bounded(&mut bm, &p, full.len() + 1),
-                Some(full.clone())
-            );
+            assert_eq!(encode_bounded(&bm, &p, full.len() + 1), Some(full.clone()));
             // At any limit the result is the exact encode or a give-up,
             // and a give-up only when the full data is longer than `limit`.
             for limit in 0..=full.len() + 1 {
-                match encode_bounded(&mut bm, &p, limit) {
+                match encode_bounded(&bm, &p, limit) {
                     Some(got) => assert_eq!(got, full),
                     None => assert!(limit == 0 || full.len() > limit),
                 }
             }
             // Well under the finished length it gives up (the last row and
             // the flush add only a few bytes after the final check).
-            assert_eq!(encode_bounded(&mut bm, &p, full.len() / 2), None);
+            assert_eq!(encode_bounded(&bm, &p, full.len() / 2), None);
         }
     }
 }

@@ -138,7 +138,7 @@ fn synthetic_a4_renders_identically_after_a_lossless_run() {
     let pages = doc.new_object_id();
     let mut kids = Vec::new();
     for page in 0..2 {
-        let mut content = String::from("% padding the minifier can drop\n".repeat(40));
+        let mut content = "% padding the minifier can drop\n".repeat(40);
         for n in 0..60 {
             content += &format!(
                 "{}.37   {}.61   200.00   0.45   re   f\n",

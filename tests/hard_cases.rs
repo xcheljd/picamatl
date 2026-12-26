@@ -116,7 +116,7 @@ fn user_unit_scales_the_drawn_size() {
 #[test]
 fn image_drawn_only_small_is_still_downsampled() {
     let mut doc = Document::load_mem(&fixture("pattern")).unwrap();
-    for (_, obj) in doc.objects.iter_mut() {
+    for obj in doc.objects.values_mut() {
         if let Object::Stream(s) = obj {
             if s.dict.has(b"PatternType") {
                 s.dict.remove(b"Resources");
@@ -232,35 +232,47 @@ fn widgets_page_content_cannot_express_are_not_flattened() {
 
 // -- small files that ask for too much -------------------------------------
 
-/// Run the real binary on `pdf` with 4 GiB of address space and require the
-/// input back. In-process, an out-of-memory abort would take the test
-/// runner down with it.
+/// Run the real binary on `pdf` with 4 GiB of address space, require the
+/// input back, and return the peak resident memory in MiB. In-process, an
+/// out-of-memory abort would take the test runner down with it.
 #[cfg(target_os = "linux")]
-fn returned_unchanged_within_limits(name: &str, pdf: &[u8]) {
+fn returned_unchanged_within_limits(name: &str, pdf: &[u8]) -> u64 {
     let dir = std::env::temp_dir().join(format!("picamatl-limit-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (input, output) = (dir.join("in.pdf"), dir.join("out.pdf"));
     std::fs::write(&input, pdf).unwrap();
     let started = Instant::now();
-    let result = Command::new("sh")
+    let mut child = Command::new("sh")
         .arg("-c")
         .arg("ulimit -v 4194304 && exec \"$0\" -o \"$2\" \"$1\"")
         .arg(env!("CARGO_BIN_EXE_picamatl"))
         .arg(&input)
         .arg(&output)
-        .output()
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .unwrap();
-    assert!(
-        result.status.success(),
-        "{name}: {:?}\n{}",
-        result.status,
-        String::from_utf8_lossy(&result.stderr)
-    );
-    // Generous: CI runs debug builds on shared runners. Without the budgets
-    // these ran for minutes in release.
-    assert!(started.elapsed() < Duration::from_secs(120), "{name}: slow");
+    let proc_status = format!("/proc/{}/status", child.id());
+    let mut peak_kib = 0;
+    let status = loop {
+        let text = std::fs::read_to_string(&proc_status).unwrap_or_default();
+        if let Some(hwm) = text.lines().find_map(|l| l.strip_prefix("VmHWM:")) {
+            peak_kib = hwm.trim().trim_end_matches(" kB").parse().unwrap();
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        // Generous: CI runs debug builds on shared runners. Without the
+        // budgets these ran for minutes, or for ever, in release.
+        if started.elapsed() > Duration::from_secs(120) {
+            child.kill().unwrap();
+            panic!("{name}: still running after 120 s");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(status.success(), "{name}: {status:?}");
     assert!(std::fs::read(&output).unwrap() == pdf, "{name}: rewritten");
     let _ = std::fs::remove_dir_all(&dir);
+    peak_kib / 1024
 }
 
 #[cfg(target_os = "linux")]
@@ -317,13 +329,16 @@ fn object_stream_with_too_many_tokens_is_not_loaded() {
     payload.extend(b"1 ".repeat(100 << 20));
     payload.push(b']');
     let mut objstm = deflated(payload);
-    objstm.dict.set("Type", "ObjStm");
+    // lopdf does not write objects of type ObjStm; renamed below.
+    objstm.dict.set("Type", "ObjStx");
     objstm.dict.set("N", 1);
     objstm.dict.set("First", 6);
     let mut doc = Document::with_version("1.5");
     doc.add_object(objstm);
     let content = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
-    let pdf = one_page(&mut doc, dictionary! { "Contents" => content });
+    let mut pdf = one_page(&mut doc, dictionary! { "Contents" => content });
+    let at = pdf.windows(6).position(|w| w == b"ObjStx").unwrap();
+    pdf[at + 5] = b'm';
     returned_unchanged_within_limits("objstm", &pdf);
 }
 
@@ -338,6 +353,8 @@ fn nested_forms_over_a_large_stream_finish() {
 #[cfg(target_os = "linux")]
 #[test]
 fn progressive_jpeg_is_priced_by_its_coefficients() {
-    returned_unchanged_within_limits("jpeg1", &fixture("e_prog30k"));
-    returned_unchanged_within_limits("jpeg3", &fixture("i_prog30k3"));
+    for name in ["e_prog30k", "i_prog30k3"] {
+        let peak = returned_unchanged_within_limits(name, &fixture(name));
+        assert!(peak < 500, "{name}: {peak} MiB for under 1 KB of input");
+    }
 }
