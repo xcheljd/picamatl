@@ -11,7 +11,6 @@
 
 mod common;
 
-use std::path::PathBuf;
 use std::process::Command;
 
 use fax::decoder::{decode_g4, pels};
@@ -179,7 +178,10 @@ fn g4_pdf_embed_lopdf_round_trip_and_gs_render() {
     let g4 = g4_encode(&pattern);
     let doc = build_pdf(g4.clone());
 
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    // Not `CARGO_TARGET_TMPDIR`: Ubuntu's AppArmor profile lets Ghostscript
+    // write a `.pbm` under the system temp directory only.
+    let tmp = std::env::temp_dir().join(format!("picamatl-ccitt-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
     let pdf_path = tmp.join("fax_interop.pdf");
     let mut doc = doc;
     doc.save(&pdf_path).expect("save PDF");
@@ -222,6 +224,10 @@ fn g4_pdf_embed_lopdf_round_trip_and_gs_render() {
 
     // --- Half 2: foreign-decoder render. Ghostscript rasterizes the page at
     // 72 dpi (1:1 pixel mapping given the W×H-point MediaBox) to bitonal PBM.
+    if common::tool("gs", "--version").is_none() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return;
+    }
     let pbm_path = tmp.join("fax_interop.pbm");
     let gs = Command::new("gs")
         .args([
@@ -236,9 +242,6 @@ fn g4_pdf_embed_lopdf_round_trip_and_gs_render() {
         .arg(format!("-sOutputFile={}", pbm_path.display()))
         .arg(&pdf_path)
         .output();
-    if common::tool("gs", "--version").is_none() {
-        return;
-    }
     let gs = match gs {
         Err(e) => panic!("ghostscript: {e}"),
         Ok(out) => out,
@@ -248,7 +251,15 @@ fn g4_pdf_embed_lopdf_round_trip_and_gs_render() {
         "gs failed: {}",
         String::from_utf8_lossy(&gs.stderr)
     );
-    let pbm = std::fs::read(&pbm_path).expect("read gs output");
+    // gs exits 0 even when it cannot open its output file.
+    let pbm = std::fs::read(&pbm_path).unwrap_or_else(|e| {
+        panic!(
+            "gs wrote nothing ({e}): {}{}",
+            String::from_utf8_lossy(&gs.stdout),
+            String::from_utf8_lossy(&gs.stderr)
+        )
+    });
+    let _ = std::fs::remove_dir_all(&tmp);
     let rendered = parse_pbm(&pbm).expect("parse P4 PBM");
     assert_eq!(rendered.len(), H, "rendered height");
     assert_eq!(rendered[0].len(), W, "rendered width");
