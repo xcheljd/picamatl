@@ -562,7 +562,7 @@ Reading the matrix honestly:
   re-store, palette-pair downsampling, the PNG row-filter choice, the
   predicted cross-reference stream, the CCITT → JBIG2 re-store and the Form
   XObject clean-up: the 0.4.4 binary takes these five files to 40.0% of
-  input, `main` to 36.6%.
+  input, 0.4.5 to 36.6%.
 
 ### Six-document expanded corpus — industry & edge-case sweep (2026-12-26)
 
