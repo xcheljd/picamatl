@@ -91,10 +91,12 @@ impl Mat {
 
 /// Depth bound for nested Form XObjects.
 const MAX_FORM_DEPTH: usize = 12;
-/// Most operators the walk executes per document. Forms are re-walked per
-/// `Do` (the size depends on the CTM at each draw), so a chain of forms each
-/// drawing the next N times costs N^depth. Past the budget the document gets
-/// NO placements: every image is left alone.
+/// Most content streams, and most operators, the walk runs per document.
+/// Forms are re-walked per `Do` (the size depends on the CTM at each draw),
+/// so a chain of forms each drawing the next N times costs N^depth. Visits
+/// bound many small streams, operators bound a few large ones. Past either
+/// budget the document gets NO placements: every image is left alone.
+const MAX_WALKS: usize = 200_000;
 const MAX_WALK_OPS: usize = 50_000_000;
 
 /// The only operators that matter here, decoded once per stream.
@@ -141,6 +143,7 @@ struct Walk<'a> {
     /// Forms whose images were already blocked.
     block_seen: HashSet<ObjectId>,
     parsed: HashMap<ObjectId, Option<Rc<Vec<Op>>>>,
+    walks: usize,
     ops: usize,
     bytes: usize,
 }
@@ -218,8 +221,9 @@ impl<'a> Walk<'a> {
         initial: Mat,
         path: &mut Vec<ObjectId>,
     ) -> bool {
-        self.ops = self.ops.saturating_add(ops.len() + 1);
-        if self.ops > MAX_WALK_OPS || self.bytes > MAX_WALK_BYTES {
+        self.walks += 1;
+        self.ops = self.ops.saturating_add(ops.len());
+        if self.walks > MAX_WALKS || self.ops > MAX_WALK_OPS || self.bytes > MAX_WALK_BYTES {
             return false;
         }
         let mut ctm = initial;
@@ -399,6 +403,7 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
         walked: HashSet::new(),
         block_seen: HashSet::new(),
         parsed: HashMap::new(),
+        walks: 0,
         ops: 0,
         bytes: 0,
     };
