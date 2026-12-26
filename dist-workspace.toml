@@ -25,6 +25,10 @@ include = ["NOTICE"]
 "actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7
 "actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8
 
+# dist 0.32.0 defaults this target to macos-14, which GitHub has retired.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
+
 # Build dependencies: mozjpeg compiles libjpeg-turbo, which needs NASM on
 # x86_64 targets for the SIMD paths (aarch64 uses intrinsics, no NASM).
 [dist.dependencies.apt]
