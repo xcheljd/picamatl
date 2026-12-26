@@ -1140,6 +1140,9 @@ fn progressive_state_bytes(data: &[u8]) -> Option<usize> {
 /// docs), any parse surprise, a non-shrinking result, or a round trip that
 /// does not reproduce the exact input token sequence.
 pub(crate) fn optimize(data: &[u8]) -> Option<Vec<u8>> {
+    if !crate::limits::jpeg_affordable(data) {
+        return None;
+    }
     let parsed = parse(data)?;
     if parsed.scans.is_empty() {
         return None;

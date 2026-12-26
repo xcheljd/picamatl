@@ -20,9 +20,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 
+use crate::limits::{decode_content, decode_content_strict};
 use crate::resolve;
 
 /// Depth bound for the field-tree walk and the `/Parent` climb.
@@ -202,6 +202,17 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
                 // deletes. Painting it afterwards would draw nothing where the
                 // value used to be.
                 if !appearance_is_self_contained(doc, ap_id) {
+                    return None;
+                }
+                // D16 — page content is always printed, always scaled with the
+                // page and always turned with it. A widget that is none of
+                // these (Table 165: Print unset, NoZoom, NoRotate on a turned
+                // page) has no equivalent there.
+                if draws_ink(doc, ap_id)
+                    && (flags & PRINT == 0
+                        || flags & NO_ZOOM != 0
+                        || (flags & NO_ROTATE != 0 && page_is_rotated(doc, page_id)))
+                {
                     return None;
                 }
                 let matrix = burn_matrix(doc, annot, ap_id)?;
@@ -682,10 +693,7 @@ fn draws_ink(doc: &Document, ap_id: ObjectId) -> bool {
     let Ok(content) = stream.decompressed_content() else {
         return true;
     };
-    match Content::decode(&content) {
-        Ok(parsed) => !parsed.operations.is_empty(),
-        Err(_) => true,
-    }
+    decode_content(&content).is_none_or(|parsed| !parsed.operations.is_empty())
 }
 
 /// Whether an appearance stream can be drawn once `/AcroForm /DR` is gone.
@@ -709,7 +717,7 @@ fn appearance_is_self_contained(doc: &Document, ap_id: ObjectId) -> bool {
     let Ok(content) = stream.decompressed_content() else {
         return false;
     };
-    let Ok(parsed) = Content::decode(&content) else {
+    let Some(parsed) = decode_content(&content) else {
         return false;
     };
     !parsed.operations.iter().any(|op| {
@@ -782,6 +790,30 @@ fn burn_matrix(doc: &Document, annot: &Dictionary, ap_id: ObjectId) -> Option<[f
         return None;
     }
     Some([sx, 0.0, 0.0, sy, rx0 - min_x * sx, ry0 - min_y * sy])
+}
+
+/// Annotation flags (ISO 32000-1 Table 165).
+const PRINT: i64 = 1 << 2;
+const NO_ZOOM: i64 = 1 << 3;
+const NO_ROTATE: i64 = 1 << 4;
+
+/// Whether the page is shown turned: `/Rotate`, its own or inherited. An
+/// unreadable value counts as turned.
+fn page_is_rotated(doc: &Document, page_id: ObjectId) -> bool {
+    let mut current = page_id;
+    for _ in 0..32 {
+        let Ok(dict) = doc.get_object(current).and_then(Object::as_dict) else {
+            return true;
+        };
+        if let Ok(rotate) = dict.get(b"Rotate") {
+            return !matches!(resolve(doc, rotate), Object::Integer(r) if r % 360 == 0);
+        }
+        match dict.get(b"Parent") {
+            Ok(Object::Reference(parent)) => current = *parent,
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Exactly `count` numeric entries from an array object.
@@ -871,7 +903,7 @@ fn own_or_inherited_value<'a>(doc: &'a Document, widget: &'a Dictionary) -> Opti
 /// prepended before it is not the one the appended `Q` pops.
 fn content_is_spliceable(doc: &Document, page_id: ObjectId) -> bool {
     let bytes = doc.get_page_content(page_id);
-    let Ok(parsed) = Content::decode_strict(&bytes) else {
+    let Some(parsed) = decode_content_strict(&bytes) else {
         return false;
     };
     let mut depth = 0i64;

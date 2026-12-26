@@ -30,7 +30,7 @@ use rayon::prelude::*;
 
 use crate::deflate::inflate_capped;
 use crate::jbig2;
-use crate::{classify_filter, num, resolve, FilterClass};
+use crate::{classify_filter, resolve, FilterClass};
 
 /// Pixel-count ceiling for the bitonal pass: 2^28 ≈ 268M pixels (32 MiB of
 /// packed samples), roughly 2× an A4 page scanned at 1200 dpi. Guards the
@@ -305,7 +305,12 @@ fn g4_dictionary_ok(doc: &Document, dict: &lopdf::Dictionary, image_mask: bool) 
         let Object::Array(items) = resolve(doc, decode) else {
             return false;
         };
-        if items.len() != 2 || num(&items[0]) != 0.0 || num(&items[1]) != 1.0 {
+        let is = |o: &Object, n: i64| match resolve(doc, o) {
+            Object::Integer(i) => *i == n,
+            Object::Real(r) => *r == n as f32,
+            _ => false,
+        };
+        if !matches!(items.as_slice(), [lo, hi] if is(lo, 0) && is(hi, 1)) {
             return false;
         }
     }
@@ -1202,7 +1207,10 @@ mod tests {
         let out = optimize_with_options(&bitonal_pdf(d, g4_of(&rows)), OptimizeOptions::default());
         let img = assert_jbig2_with_samples(&out, W, 256, &samples);
         let dec = img.dict.get(b"Decode").unwrap().as_array().unwrap();
-        assert_eq!((num(&dec[0]), num(&dec[1])), (1.0, 0.0));
+        assert_eq!(
+            (dec[0].as_float().unwrap(), dec[1].as_float().unwrap()),
+            (1.0, 0.0)
+        );
         assert!(img.dict.get(b"ColorSpace").unwrap().as_array().is_ok());
 
         let mask = dictionary! {

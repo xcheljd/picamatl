@@ -56,6 +56,7 @@ use std::collections::{HashMap, HashSet};
 use lopdf::{Document, Object};
 
 use crate::deflate::{deflate_level9, inflate_capped};
+use crate::limits::{token_count, MAX_LOAD_STREAM_BYTES, MAX_OBJSTM_TOKENS};
 use crate::serialize::find_sub;
 use crate::MAX_REDEFLATE_BYTES;
 
@@ -109,7 +110,9 @@ impl RealLiterals {
 /// predictor-filtered object stream, a `/Length` this scanner cannot follow)
 /// simply contributes nothing: the reals inside it are then left as lopdf
 /// writes them, which is the behaviour without this pass at all.
-pub(crate) fn capture(input: &[u8]) -> RealLiterals {
+/// `None` when the object streams hold more tokens than
+/// [`MAX_OBJSTM_TOKENS`]: the document must not be parsed.
+pub(crate) fn capture(input: &[u8]) -> Option<RealLiterals> {
     let mut exact: HashMap<u32, (f64, Vec<u8>)> = HashMap::new();
     let mut poisoned: HashSet<u32> = HashSet::new();
 
@@ -146,17 +149,25 @@ pub(crate) fn capture(input: &[u8]) -> RealLiterals {
     };
 
     scan_reals(input, true, &mut note);
-    for payload in objstm_payloads(input) {
-        scan_reals(&payload, false, &mut note);
+    let mut tokens = 0usize;
+    visit_objstm_payloads(input, |payload| {
+        tokens = tokens.saturating_add(token_count(payload, MAX_OBJSTM_TOKENS));
+        if tokens <= MAX_OBJSTM_TOKENS {
+            scan_reals(payload, false, &mut note);
+        }
+        tokens <= MAX_OBJSTM_TOKENS
+    });
+    if tokens > MAX_OBJSTM_TOKENS {
+        return None;
     }
 
-    RealLiterals {
+    Some(RealLiterals {
         exact: exact
             .into_iter()
             .filter(|(bits, _)| !poisoned.contains(bits))
             .map(|(bits, (_, text))| (bits, text))
             .collect(),
-    }
+    })
 }
 
 /// Put the captured literals back into a just-serialized document.
@@ -630,19 +641,11 @@ pub(crate) fn equivalent(left: &Object, right: &Object) -> bool {
     }
 }
 
-/// Inflated payload of every `FlateDecode` object stream in a raw PDF.
-///
-/// Deliberately crude: `/Length` may be an indirect reference at this point, so
-/// the payload is handed to the inflater from `stream` onwards and the zlib
-/// stream ends where it ends. Anything that does not inflate is skipped.
-fn objstm_payloads(input: &[u8]) -> Vec<Vec<u8>> {
-    objstm_payloads_checked(input).0
-}
-
-/// [`objstm_payloads`], plus whether EVERY `/ObjStm` tag in the input led to
-/// a payload (false as soon as one could not be found or inflated).
-fn objstm_payloads_checked(input: &[u8]) -> (Vec<Vec<u8>>, bool) {
-    let mut out = Vec::new();
+/// Call `visit` with the inflated payload of every `FlateDecode` object
+/// stream in the raw input, one at a time (so only one is ever in memory),
+/// until it returns `false`. Returns whether EVERY `/ObjStm` tag led to a
+/// visited payload.
+fn visit_objstm_payloads(input: &[u8], mut visit: impl FnMut(&[u8]) -> bool) -> bool {
     let mut all_read = true;
     let mut from = 0;
     while let Some(tag_at) = find_sub(input, b"/ObjStm", from) {
@@ -670,14 +673,18 @@ fn objstm_payloads_checked(input: &[u8]) -> (Vec<Vec<u8>>, bool) {
             if input.get(at) == Some(&b'\n') {
                 at += 1;
             }
-            inflate_capped(input.get(at..)?, MAX_REDEFLATE_BYTES)
+            inflate_capped(input.get(at..)?, MAX_LOAD_STREAM_BYTES)
         })();
         match payload {
-            Some(payload) => out.push(payload),
+            Some(payload) => {
+                if !visit(&payload) {
+                    return false;
+                }
+            }
             None => all_read = false,
         }
     }
-    (out, all_read)
+    all_read
 }
 
 /// For each of `targets`: whether the raw input may hold a real literal that
@@ -709,10 +716,10 @@ pub(crate) fn literals_may_collapse_to(input: &[u8], targets: &[f32]) -> Vec<boo
         }
     };
     scan_reals(input, true, &mut note);
-    let (payloads, all_read) = objstm_payloads_checked(input);
-    for payload in &payloads {
+    let all_read = visit_objstm_payloads(input, |payload| {
         scan_reals(payload, false, &mut note);
-    }
+        true
+    });
     if unknown || !all_read {
         hits.iter_mut().for_each(|h| *h = true);
     }
@@ -851,6 +858,7 @@ mod tests {
 
     fn captured(input: &[u8]) -> Vec<(f32, String)> {
         let mut out: Vec<(f32, String)> = capture(input)
+            .unwrap()
             .exact
             .iter()
             .map(|(bits, text)| {
@@ -880,7 +888,7 @@ mod tests {
         // Both spell the same f32, so there is no single right answer for the
         // occurrences lopdf will shorten to `595.92`.
         let same_f32 = b"<</A 595.91998/B 595.919983>>";
-        assert!(capture(same_f32).is_empty());
+        assert!(capture(same_f32).unwrap().is_empty());
     }
 
     #[test]
@@ -888,7 +896,7 @@ mod tests {
         // Restoring 841.91998 here would also rewrite the document's own
         // literal 841.92, which is a different number that lopdf round-trips.
         let both = b"<</A 841.91998>><</B 841.92>>";
-        assert!(capture(both).is_empty());
+        assert!(capture(both).unwrap().is_empty());
     }
 
     #[test]
@@ -896,13 +904,13 @@ mod tests {
         // pdfTeX's /PTEX.Fullbanner is the real-world case: a string whose
         // text contains `3.14159265`.
         let string = b"<</PTEX.Fullbanner(This is pdfTeX, Version 3.14159265-2.6)>>";
-        assert!(capture(string).is_empty());
+        assert!(capture(string).unwrap().is_empty());
         let comment = b"% 595.91998 is not an object\n<</Width 612>>";
-        assert!(capture(comment).is_empty());
+        assert!(capture(comment).unwrap().is_empty());
         let hex = b"<</A<595.91998>>>";
-        assert!(capture(hex).is_empty());
+        assert!(capture(hex).unwrap().is_empty());
         let stream = b"<</Length 12>>stream\n595.91998 x\nendstream";
-        assert!(capture(stream).is_empty());
+        assert!(capture(stream).unwrap().is_empty());
     }
 
     /// A one-page document whose `/MediaBox` carries LibreOffice's A4, written
@@ -1132,7 +1140,7 @@ mod tests {
     /// of accuracy.
     #[test]
     fn never_turns_an_integer_back_into_a_real() {
-        let literals = capture(b"<</A 0.999999999>>");
+        let literals = capture(b"<</A 0.999999999>>").unwrap();
         assert!(!literals.is_empty(), "the literal is captured");
         assert_eq!(literals.replacement(b"1"), None);
         assert_eq!(
@@ -1160,7 +1168,7 @@ mod tests {
         // The fixture *without* the splice: lopdf prints these two literals
         // back exactly, so there is nothing to capture and nothing to patch.
         let undrifted = a4_placeholders();
-        let literals = capture(&undrifted);
+        let literals = capture(&undrifted).unwrap();
         assert!(literals.is_empty());
 
         let out = crate::optimize(&undrifted);

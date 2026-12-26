@@ -86,6 +86,8 @@ pub(crate) struct JpegFrameInfo {
     pub(crate) width: u16,
     pub(crate) height: u16,
     pub(crate) components: u8,
+    /// SOF2 or its arithmetic-coded sibling SOF10.
+    pub(crate) progressive: bool,
 }
 
 /// Parse the frame header, or `None` if the marker structure does not parse
@@ -134,6 +136,7 @@ pub(crate) fn jpeg_frame_info(data: &[u8]) -> Option<JpegFrameInfo> {
                 height: u16::from_be_bytes([data[i + 5], data[i + 6]]),
                 width: u16::from_be_bytes([data[i + 7], data[i + 8]]),
                 components: data[i + 9],
+                progressive: matches!(marker, 0xC2 | 0xCA),
             });
         }
         i += 2 + len;

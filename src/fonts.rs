@@ -173,6 +173,7 @@ pub(crate) fn plan_font_subsets(
         ineligible: HashSet::new(),
         visited: HashSet::new(),
         walks: 0,
+        bytes: 0,
         aborted: false,
     };
     walker.walk_document();
@@ -915,6 +916,8 @@ struct Walker<'a> {
     visited: HashSet<ObjectId>,
     /// Content streams walked so far, against [`MAX_STREAM_WALKS`].
     walks: usize,
+    /// Content bytes walked so far, against `limits::MAX_WALK_BYTES`.
+    bytes: usize,
     aborted: bool,
 }
 
@@ -1129,7 +1132,10 @@ impl<'a> Walker<'a> {
         path: &mut Vec<ObjectId>,
     ) -> bool {
         self.walks += 1;
-        if self.walks > MAX_STREAM_WALKS {
+        // Bytes as well as visits: one large stream re-walked thousands of
+        // times stays far below the visit cap.
+        self.bytes = self.bytes.saturating_add(content.len());
+        if self.walks > MAX_STREAM_WALKS || self.bytes > crate::limits::MAX_WALK_BYTES {
             self.abort();
             return false;
         }
@@ -1337,6 +1343,30 @@ impl<'a> Walker<'a> {
                 if state.get(b"Font").is_ok() {
                     self.abort();
                     return fallback;
+                }
+                // A soft mask's group draws text like any other form.
+                match state.get(b"SMask").map(|m| resolve(self.doc, m)) {
+                    Err(_) | Ok(Object::Null | Object::Name(_)) => {}
+                    Ok(Object::Dictionary(mask)) => {
+                        let Ok(Object::Reference(group)) = mask.get(b"G") else {
+                            self.abort();
+                            return fallback;
+                        };
+                        fallback |= self.walk_stream_object(
+                            *group,
+                            OwnResources::OfStream,
+                            chain,
+                            path,
+                            true,
+                        );
+                        if self.aborted {
+                            return fallback;
+                        }
+                    }
+                    Ok(_) => {
+                        self.abort();
+                        return fallback;
+                    }
                 }
             }
         }
@@ -2439,7 +2469,7 @@ fn plan_type1_group(
 /// parse failure still declines, exactly as before.
 fn decode_content_strict(content: &[u8]) -> Option<Content> {
     let body = strip_type3_metrics(content).unwrap_or(content);
-    Content::decode_strict(body).ok()
+    crate::limits::decode_content_strict(body)
 }
 
 /// Split off a leading `wx wy d0` / `wx wy llx lly urx ury d1` prefix,

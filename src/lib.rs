@@ -71,7 +71,9 @@ mod formslim;
 mod jbig2;
 mod jpeghuff;
 mod legacy;
+mod limits;
 mod lzw;
+mod placements;
 mod reals;
 mod serialize;
 mod signatures;
@@ -236,7 +238,6 @@ pub mod fuzz_api {
 use std::collections::{HashMap, HashSet};
 
 use image::{DynamicImage, ImageFormat};
-use lopdf::content::Content;
 use lopdf::{dictionary, Document, Object, ObjectId};
 use rayon::prelude::*;
 
@@ -246,6 +247,7 @@ use deflate::{
     deflate_backend, deflate_level9, deflate_zopfli, inflate_capped, png_defilter, png_filter,
     PNG_FILTERS,
 };
+use placements::collect_placements;
 use serialize::save_document;
 use signatures::detect_signatures;
 
@@ -860,7 +862,7 @@ pub fn optimize(input: &[u8]) -> Vec<u8> {
 /// This is enforced by a [`std::panic::catch_unwind`] boundary that turns any
 /// panic in the JPEG decoder, mozjpeg encoder, or lopdf into the same graceful
 /// fallback as a `Result::Err`. The regression tests
-/// `crafted_pdf_panic_is_caught_not_unwound`, `degenerate_inputs_do_not_panic`,
+/// `panic_in_the_pipeline_returns_the_input`, `degenerate_inputs_do_not_panic`,
 /// and `invalid_pdf_falls_back_to_original` pin the three failure shapes
 /// (panic, degenerate input, parse error); do not remove them.
 ///
@@ -923,69 +925,6 @@ pub fn optimize_with_report(input: &[u8], options: OptimizeOptions) -> (Vec<u8>,
     }
 }
 
-/// A 2x3 affine transform `[a b c d e f]`, the PDF current transformation
-/// matrix. Maps (x, y) -> (a*x + c*y + e, b*x + d*y + f).
-#[derive(Clone, Copy)]
-struct Mat {
-    a: f32,
-    b: f32,
-    c: f32,
-    d: f32,
-    e: f32,
-    f: f32,
-}
-
-impl Mat {
-    const IDENTITY: Mat = Mat {
-        a: 1.0,
-        b: 0.0,
-        c: 0.0,
-        d: 1.0,
-        e: 0.0,
-        f: 0.0,
-    };
-
-    /// Concatenate: `self` applied first, then `then` (PDF `cm` semantics with
-    /// `then` being the pre-existing CTM).
-    fn concat(self, then: Mat) -> Mat {
-        Mat {
-            a: self.a * then.a + self.b * then.c,
-            b: self.a * then.b + self.b * then.d,
-            c: self.c * then.a + self.d * then.c,
-            d: self.c * then.b + self.d * then.d,
-            e: self.e * then.a + self.f * then.c + then.e,
-            f: self.e * then.b + self.f * then.d + then.f,
-        }
-    }
-
-    /// Length in points of the transformed unit-square width edge (1,0).
-    fn rendered_width(&self) -> f32 {
-        (self.a * self.a + self.b * self.b).sqrt()
-    }
-
-    /// Length in points of the transformed unit-square height edge (0,1).
-    fn rendered_height(&self) -> f32 {
-        (self.c * self.c + self.d * self.d).sqrt()
-    }
-}
-
-/// A content-stream operand as a number, with 0.0 standing in for anything
-/// that is not one.
-///
-/// The zero is a deliberate conservative guess, not an oversight: these
-/// operands feed `cm`/`Tm` matrices whose only use is estimating how large an
-/// image is *rendered*. A malformed operand collapses that estimate toward a
-/// smaller rendered size, which raises the effective DPI and — at worst —
-/// makes an image look under-resolved, i.e. leaves it untouched. Guessing
-/// large would do the opposite and downsample something that is drawn big.
-fn num(obj: &Object) -> f32 {
-    match obj {
-        Object::Integer(i) => *i as f32,
-        Object::Real(r) => *r,
-        _ => 0.0,
-    }
-}
-
 /// Follow reference chains to the concrete object (bounded to avoid cycles).
 fn resolve<'a>(doc: &'a Document, mut obj: &'a Object) -> &'a Object {
     for _ in 0..8 {
@@ -1015,202 +954,6 @@ fn page_resources(doc: &Document, page_id: ObjectId) -> Option<&lopdf::Dictionar
         }
     }
     None
-}
-
-/// Depth bound for nested Form XObjects during placement collection.
-const MAX_FORM_DEPTH: usize = 12;
-/// Upper bound on content streams the placement walk visits per document.
-/// Forms are re-walked per `Do` (the placement depends on the CTM at each
-/// draw), so a chain of forms each drawing the next N times costs N^depth
-/// walks — a few hundred bytes can demand billions. Past the budget the walk
-/// stops and the document gets NO placements: every image is left alone,
-/// which is the safe direction (a partial map could under-state a placement
-/// and downsample an image below what some unseen draw needs).
-const MAX_PLACEMENT_WALKS: usize = 200_000;
-
-/// The `/XObject` sub-dictionary of a resource dictionary, resolved.
-fn xobject_map(
-    doc: &Document,
-    resources: Option<&lopdf::Dictionary>,
-) -> HashMap<Vec<u8>, ObjectId> {
-    let mut map = HashMap::new();
-    let Some(resources) = resources else {
-        return map;
-    };
-    let Ok(xobjects) = resources.get(b"XObject").map(|x| resolve(doc, x)) else {
-        return map;
-    };
-    let Ok(xobjects) = xobjects.as_dict() else {
-        return map;
-    };
-    for (name, value) in xobjects.iter() {
-        if let Object::Reference(id) = value {
-            map.insert(name.clone(), *id);
-        }
-    }
-    map
-}
-
-/// Largest on-page rendered size (in points) for each image object id, across
-/// every placement on every page. We size to the largest use so a shared image
-/// is never under-resolved.
-///
-/// Placements inside Form XObjects count: a producer that wraps its page in a
-/// form (Illustrator, LaTeX `\includegraphics`, IRS's XFA-rendered forms) used
-/// to hide every image it draws from this scan, and an image with no recorded
-/// placement is never downsampled. On `corpus/irs-1040gi.pdf` that hid a
-/// 5120x3413 scan drawn at 405 effective DPI — 1.45 MB, half the optimized
-/// file — behind one form.
-///
-/// Failing to see a placement is safe (the image is left alone); *under*-
-/// stating one is not, so anything unparseable simply contributes no
-/// placement, and a form's `/BBox` clip is deliberately ignored — clipping can
-/// only ever make the visible area smaller than what we record.
-fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)> {
-    let mut sizes: HashMap<ObjectId, (f32, f32)> = HashMap::new();
-    let mut steps = 0usize;
-
-    for (_, page_id) in doc.get_pages() {
-        let resources = page_resources(doc, page_id);
-        // Bounded inflate: a page whose /Contents is a small zlib stream that
-        // expands without limit must not be able to exhaust memory here (an
-        // OOM abort is the one failure `catch_unwind` cannot turn into a
-        // pass-through). A page over the budget contributes no placements,
-        // which is the safe direction — its images are simply left alone.
-        let Ok(content_bytes) = doc.get_page_content_with_limit(page_id, MAX_REDEFLATE_BYTES)
-        else {
-            continue;
-        };
-        let mut path: Vec<ObjectId> = Vec::new();
-        if !walk_placements(
-            doc,
-            &content_bytes,
-            resources,
-            Mat::IDENTITY,
-            &mut sizes,
-            &mut path,
-            &mut steps,
-        ) {
-            return HashMap::new();
-        }
-    }
-
-    sizes
-}
-
-/// Walk one content stream's operators in its resource context, recording
-/// image placements and recursing into the Form XObjects it draws. Returns
-/// `false` once the walk budget ([`MAX_PLACEMENT_WALKS`]) is spent; the
-/// caller then discards every placement.
-fn walk_placements(
-    doc: &Document,
-    content_bytes: &[u8],
-    resources: Option<&lopdf::Dictionary>,
-    initial_ctm: Mat,
-    sizes: &mut HashMap<ObjectId, (f32, f32)>,
-    path: &mut Vec<ObjectId>,
-    steps: &mut usize,
-) -> bool {
-    *steps += 1;
-    if *steps > MAX_PLACEMENT_WALKS {
-        return false;
-    }
-    let names = xobject_map(doc, resources);
-    if names.is_empty() {
-        return true;
-    }
-    let Ok(content) = Content::decode(content_bytes) else {
-        return true;
-    };
-
-    let mut ctm = initial_ctm;
-    let mut stack: Vec<Mat> = Vec::new();
-
-    for op in content.operations {
-        match op.operator.as_str() {
-            "q" => stack.push(ctm),
-            "Q" => {
-                if let Some(prev) = stack.pop() {
-                    ctm = prev;
-                }
-            }
-            "cm" if op.operands.len() == 6 => {
-                let m = Mat {
-                    a: num(&op.operands[0]),
-                    b: num(&op.operands[1]),
-                    c: num(&op.operands[2]),
-                    d: num(&op.operands[3]),
-                    e: num(&op.operands[4]),
-                    f: num(&op.operands[5]),
-                };
-                ctm = m.concat(ctm);
-            }
-            "Do" => {
-                let Some(Object::Name(name)) = op.operands.first() else {
-                    continue;
-                };
-                let Some(&id) = names.get(name) else { continue };
-                let Ok(Object::Stream(stream)) = doc.get_object(id) else {
-                    continue;
-                };
-                match stream.dict.get(b"Subtype").map(|s| resolve(doc, s)) {
-                    Ok(Object::Name(n)) if n == b"Image" => {
-                        let (w, h) = (ctm.rendered_width(), ctm.rendered_height());
-                        let entry = sizes.entry(id).or_insert((0.0, 0.0));
-                        entry.0 = entry.0.max(w);
-                        entry.1 = entry.1.max(h);
-                    }
-                    Ok(Object::Name(n)) if n == b"Form" => {
-                        // Cycle guard and depth bound: a malformed form
-                        // reachable from itself must not loop.
-                        if path.contains(&id) || path.len() >= MAX_FORM_DEPTH {
-                            continue;
-                        }
-                        let form_ctm = match stream.dict.get(b"Matrix").map(|m| resolve(doc, m)) {
-                            Ok(Object::Array(items)) if items.len() == 6 => Mat {
-                                a: num(&items[0]),
-                                b: num(&items[1]),
-                                c: num(&items[2]),
-                                d: num(&items[3]),
-                                e: num(&items[4]),
-                                f: num(&items[5]),
-                            }
-                            .concat(ctm),
-                            // No /Matrix means the identity; anything else is
-                            // unreadable, and guessing a scale here could
-                            // UNDER-state the placement. Skip the form.
-                            Err(_) | Ok(Object::Null) => ctm,
-                            _ => continue,
-                        };
-                        // A form without its own /Resources inherits the
-                        // context it is drawn in (ISO 32000-1 8.10.2).
-                        let own = match stream.dict.get(b"Resources").map(|r| resolve(doc, r)) {
-                            // Bind what the arm already matched instead of
-                            // repeating the lookup and unwrapping it: this walk
-                            // runs over untrusted input, and the crate's
-                            // never-panics contract is not worth spending on a
-                            // borrow workaround.
-                            Ok(own @ Object::Dictionary(_)) => own.as_dict().ok(),
-                            _ => resources,
-                        };
-                        let Some(bytes) = content_stream_plain(doc, stream) else {
-                            continue;
-                        };
-                        path.push(id);
-                        let within_budget =
-                            walk_placements(doc, &bytes, own, form_ctm, sizes, path, steps);
-                        path.pop();
-                        if !within_budget {
-                            return false;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-    true
 }
 
 /// Dictionary edits that accompany a replacement's new stream bytes, beyond
@@ -1456,6 +1199,48 @@ fn eligible_smask(doc: &Document, smask: &Object, usage: SmaskUse) -> Option<Obj
     Some(mask_id)
 }
 
+/// Whether `/DecodeParms` carries a `/ColorTransform` that changes how the
+/// JPEG's samples are read (ISO 32000-1 Table 13). The decoders here only see
+/// the JPEG, and the re-encoded one would inherit the key: either way the
+/// colours could shift, so such an image is left alone. The default for three
+/// components (1) says nothing new.
+fn overrides_color_transform(doc: &Document, dict: &lopdf::Dictionary) -> bool {
+    let Ok(parms) = dict.get(b"DecodeParms").map(|p| resolve(doc, p)) else {
+        return false;
+    };
+    let parms = match parms {
+        Object::Array(items) => items.iter().map(|p| resolve(doc, p)).collect(),
+        one => vec![one],
+    };
+    let three = colorspace_component_count(doc, dict) == Some(3);
+    parms.iter().any(|p| {
+        p.as_dict()
+            .and_then(|d| d.get(b"ColorTransform"))
+            .is_ok_and(|v| !(three && matches!(resolve(doc, v), Object::Integer(1))))
+    })
+}
+
+/// Peak memory planning one image can need, from its dictionary alone: the
+/// decoded raster, its float working copy and the re-encoded candidates.
+fn plan_memory_estimate(doc: &Document, id: ObjectId) -> usize {
+    let Ok(Object::Stream(s)) = doc.get_object(id) else {
+        return 0;
+    };
+    let side = |key: &[u8]| {
+        let v = s.dict.get(key).map(|v| resolve(doc, v));
+        v.and_then(Object::as_i64).unwrap_or(0).clamp(0, 1 << 20) as usize
+    };
+    let pixels = side(b"Width").saturating_mul(side(b"Height"));
+    pixels
+        .saturating_mul(12)
+        .min(4 * MAX_FLATE_PIXEL_BYTES as usize)
+        .saturating_add(s.content.len())
+}
+
+/// Memory budget for images planned at the same time. As with
+/// [`JPEG_REWRITE_BUDGET`], it decides when an image is planned, never whether.
+const IMAGE_PLAN_BUDGET: usize = 1 << 30;
+
 /// Decode, resize, and re-encode one image if it's an over-resolution JPEG or
 /// Flate raster. Returns `None` to leave the image untouched.
 fn plan_replacement(
@@ -1547,6 +1332,9 @@ fn plan_replacement(
     // pipeline already handles (`build_pdf_gray_in_rgb`), and widening the
     // check would change behaviour on files that were never broken.
     if matches!(class, FilterClass::DctOnly) {
+        if !limits::jpeg_affordable(&stream.content) || overrides_color_transform(doc, dict) {
+            return None;
+        }
         let declared = colorspace_component_count(doc, dict);
         let actual = jpeg_component_count(&stream.content);
         if declared == Some(4) && actual != Some(4) {
@@ -3510,18 +3298,24 @@ fn plan_jpx_conversions(doc: &Document, options: OptimizeOptions) -> Vec<JpxConv
     plans
 }
 
-/// Serialize a non-stream object to bytes for hashing. Returns `None` if
-/// serialization fails (the object will not be deduplicated in that case).
+/// The exact bytes `obj` is written as, for use as a dedup key. `None` for a
+/// stream. Not the `Debug` rendering: that prints names and literal strings
+/// through `from_utf8_lossy`, where every invalid byte looks the same, so two
+/// different palettes or UTF-16 titles would share a key and be merged.
 fn serialize_object(obj: &Object) -> Option<Vec<u8>> {
     if matches!(obj, Object::Stream(_)) {
         return None;
     }
-    // lopdf's Writer was private before 0.47 (0.47 exports
-    // `Writer::write_object`); dedup keys on Object's deterministic Debug impl:
-    // structurally identical objects produce identical output, which is exactly
-    // the equivalence we need for dedup. (Conservative: differing key order or
-    // formatting simply means two objects aren't merged — never a false merge.)
-    Some(format!("{obj:?}").into_bytes())
+    let mut out = Vec::new();
+    lopdf::Writer::write_object(&mut out, obj).ok()?;
+    Some(out)
+}
+
+/// [`serialize_object`] for a stream's dictionary, without `skip`.
+fn serialize_dict_without(dict: &lopdf::Dictionary, skip: &[u8]) -> Option<Vec<u8>> {
+    let mut dict = dict.clone();
+    dict.remove(skip);
+    serialize_object(&Object::Dictionary(dict))
 }
 
 /// Recursively replace all `ObjectId` references in `obj` according to the
@@ -3569,6 +3363,51 @@ fn is_page_node(obj: &Object) -> bool {
     matches!(dict.get(b"Type"), Ok(Object::Name(n)) if n == b"Page" || n == b"Pages")
 }
 
+/// Ids of the objects that mean more than their bytes, so that two identical
+/// ones are still two things: annotations, form fields, structure elements
+/// and optional-content groups (two layers may share a name while one is
+/// off). `/Type` is optional on most of them, so they are found by where they
+/// are referenced from as well.
+fn identity_objects(doc: &Document) -> HashSet<ObjectId> {
+    fn members(doc: &Document, value: &Object, out: &mut HashSet<ObjectId>) {
+        if let Object::Reference(id) = value {
+            out.insert(*id);
+        }
+        if let Object::Array(items) = resolve(doc, value) {
+            out.extend(items.iter().filter_map(|i| i.as_reference().ok()));
+        }
+    }
+    fn visit(doc: &Document, obj: &Object, out: &mut HashSet<ObjectId>) {
+        let dict = match obj {
+            Object::Array(items) => return items.iter().for_each(|i| visit(doc, i, out)),
+            Object::Dictionary(d) => d,
+            Object::Stream(s) => &s.dict,
+            _ => return,
+        };
+        for (key, value) in dict.iter() {
+            // /K structure children, /Kids field children, /OCGs layers.
+            if matches!(
+                key.as_slice(),
+                b"Annots" | b"Fields" | b"Kids" | b"K" | b"OCGs"
+            ) {
+                members(doc, value, out);
+            }
+            visit(doc, value, out);
+        }
+    }
+    let mut out = HashSet::new();
+    for (&id, obj) in &doc.objects {
+        visit(doc, obj, &mut out);
+        let kind = obj.as_dict().and_then(|d| d.get(b"Type"));
+        if matches!(kind.map(|t| resolve(doc, t)), Ok(Object::Name(n))
+            if matches!(n.as_slice(), b"Annot" | b"StructElem" | b"OCG"))
+        {
+            out.insert(id);
+        }
+    }
+    out
+}
+
 /// Merge true duplicate non-stream objects. Two objects are duplicates when
 /// their serialized bytes are identical. For each duplicate group the lowest
 /// `ObjectId` is kept as canonical; all references to the others are
@@ -3576,8 +3415,8 @@ fn is_page_node(obj: &Object) -> bool {
 /// if anything merged, so the caller can iterate to a fixpoint.
 ///
 /// Safe because identical objects produce identical results in all contexts —
-/// EXCEPT page-tree nodes, whose object identity is load-bearing (see
-/// [`is_page_node`]); those are never merged. Reduces the object count before
+/// EXCEPT those whose identity is load-bearing: page-tree nodes (see
+/// [`is_page_node`]) and [`identity_objects`]; those are never merged. Reduces the object count before
 /// packing. On sparse documents (a few dozen duplicates among a few hundred
 /// objects) the gain is small; on denser documents it can be more significant.
 fn dedup_objects(doc: &mut Document) -> bool {
@@ -3586,8 +3425,9 @@ fn dedup_objects(doc: &mut Document) -> bool {
     // identical objects ever share a bucket, so a hash collision can never
     // cause two different objects to be merged.
     let mut by_bytes: HashMap<Vec<u8>, Vec<ObjectId>> = HashMap::new();
+    let distinct = identity_objects(doc);
     for (&id, obj) in doc.objects.iter() {
-        if is_page_node(obj) {
+        if is_page_node(obj) || distinct.contains(&id) {
             continue;
         }
         if let Some(bytes) = serialize_object(obj) {
@@ -3660,8 +3500,7 @@ fn dedup_objects(doc: &mut Document) -> bool {
 /// equality is exactly the equivalence a viewer renders); any inflate error,
 /// oversize output, or unsupported shape is skipped. The merge is keyed on the
 /// full decoded bytes (not a hash), so a collision cannot cause a false merge.
-/// Dictionaries are compared by their `Debug` rendering, matching
-/// [`dedup_objects`]' conservative stance: differing key order or differing
+/// Dictionaries are compared as written, matching [`dedup_objects`]: differing key order or differing
 /// spelling of an equivalent value simply declines the merge.
 fn dedup_decoded_streams(doc: &mut Document) -> bool {
     use std::collections::hash_map::DefaultHasher;
@@ -3674,7 +3513,7 @@ fn dedup_decoded_streams(doc: &mut Document) -> bool {
     // examined (an OOM abort escapes `catch_unwind`). Candidates in a bucket
     // of two or more are re-inflated and compared byte-for-byte below, the
     // same verify-before-merge shape `dedup_streams` uses.
-    let mut buckets: HashMap<(usize, u64, String), Vec<ObjectId>> = HashMap::new();
+    let mut buckets: HashMap<(usize, u64, Vec<u8>), Vec<ObjectId>> = HashMap::new();
     for (&id, obj) in doc.objects.iter() {
         if let Object::Stream(s) = obj {
             // DecodeParms imply a non-trivial decode (PNG/tiff predictors)
@@ -3691,12 +3530,13 @@ fn dedup_decoded_streams(doc: &mut Document) -> bool {
                 continue;
             }
             if let Some(decoded) = inflate_capped(&s.content, MAX_REDEFLATE_BYTES) {
-                let mut dict = s.dict.clone();
-                dict.remove(b"Length");
+                let Some(dict) = serialize_dict_without(&s.dict, b"Length") else {
+                    continue;
+                };
                 let mut hasher = DefaultHasher::new();
                 decoded.hash(&mut hasher);
                 buckets
-                    .entry((decoded.len(), hasher.finish(), format!("{dict:?}")))
+                    .entry((decoded.len(), hasher.finish(), dict))
                     .or_default()
                     .push(id);
             }
@@ -4008,7 +3848,7 @@ fn replan_content(
     gains_filter_cost: bool,
     backend: DeflateBackend,
 ) -> Option<(Vec<u8>, bool)> {
-    let ops = Content::decode_strict(decoded).ok()?;
+    let ops = limits::decode_content_strict(decoded)?;
     if ops.operations.iter().any(|op| op.operator == "BI") {
         return None;
     }
@@ -4034,7 +3874,7 @@ fn replan_content(
     if encoded.len() >= plain_stored {
         return None;
     }
-    let reparsed = Content::decode_strict(&encoded).ok()?;
+    let reparsed = limits::decode_content_strict(&encoded)?;
     if !operations_equivalent(&ops.operations, &reparsed.operations) {
         return None;
     }
@@ -4093,7 +3933,13 @@ fn minify_content_streams(doc: &mut Document, backend: DeflateBackend, pdfa: boo
         deflated: bool,
     }
     let mut rewrites: Vec<PageRewrite> = Vec::new();
+    // Pages may share content, and one page may name a stream many times, so
+    // the per-stream inflate cap bounds neither the page nor the document.
+    let mut total = 0usize;
     for (_, page_id) in doc.get_pages() {
+        if total > limits::MAX_WALK_BYTES {
+            break;
+        }
         let ids = doc.get_page_contents(page_id);
         if ids.is_empty() {
             continue;
@@ -4112,6 +3958,11 @@ fn minify_content_streams(doc: &mut Document, backend: DeflateBackend, pdfa: boo
                 eligible = false;
                 break;
             };
+            total = total.saturating_add(bytes.len());
+            if decoded.len() + bytes.len() > MAX_REDEFLATE_BYTES {
+                eligible = false;
+                break;
+            }
             let has_filter = !matches!(stream.dict.get(b"Filter"), Err(_) | Ok(Object::Null));
             any_unfiltered |= !has_filter;
             plain_stored += bytes.len();
@@ -4246,11 +4097,11 @@ fn dedup_streams(doc: &mut Document) -> bool {
         if let Object::Stream(s) = obj {
             let mut hasher = DefaultHasher::new();
             s.content.hash(&mut hasher);
-            let key = (
-                format!("{:?}", s.dict).into_bytes(),
-                s.content.len(),
-                hasher.finish(),
-            );
+            // `/Length` follows from the content, which is part of the key.
+            let Some(dict) = serialize_dict_without(&s.dict, b"Length") else {
+                continue;
+            };
+            let key = (dict, s.content.len(), hasher.finish());
             buckets.entry(key).or_default().push(id);
         }
     }
@@ -4293,6 +4144,76 @@ fn dedup_streams(doc: &mut Document) -> bool {
     true
 }
 
+/// Visit every reference in `obj`, streams' dictionaries included.
+fn for_each_reference(obj: &mut Object, visit: &mut impl FnMut(&mut Object)) {
+    match obj {
+        Object::Reference(_) => visit(obj),
+        Object::Array(items) => items.iter_mut().for_each(|o| for_each_reference(o, visit)),
+        Object::Dictionary(d) => d.iter_mut().for_each(|(_, v)| for_each_reference(v, visit)),
+        Object::Stream(s) => s
+            .dict
+            .iter_mut()
+            .for_each(|(_, v)| for_each_reference(v, visit)),
+        _ => {}
+    }
+}
+
+/// True when something the document uses did not load: a reference, reachable
+/// from the trailer, to an object the cross-reference data lists as in use
+/// but lopdf skipped as unreadable. Another reader may recover that object;
+/// a rewrite would lose it for good.
+fn lost_objects(doc: &Document) -> bool {
+    use lopdf::xref::XrefEntry;
+    fn refs(obj: &Object, out: &mut Vec<ObjectId>) {
+        match obj {
+            Object::Reference(id) => out.push(*id),
+            Object::Array(items) => items.iter().for_each(|o| refs(o, out)),
+            Object::Dictionary(d) => d.iter().for_each(|(_, v)| refs(v, out)),
+            Object::Stream(s) => s.dict.iter().for_each(|(_, v)| refs(v, out)),
+            _ => {}
+        }
+    }
+    let mut pending = Vec::new();
+    for (_, value) in doc.trailer.iter() {
+        refs(value, &mut pending);
+    }
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match doc.objects.get(&id) {
+            Some(obj) => refs(obj, &mut pending),
+            // Offset 0 is how some producers write an unused entry.
+            None => match doc.reference_table.get(id.0) {
+                Some(XrefEntry::Normal { offset, .. }) if *offset != 0 => return true,
+                Some(XrefEntry::Compressed { .. }) => return true,
+                _ => {}
+            },
+        }
+    }
+    false
+}
+
+/// Write references to objects that do not exist as `null`, which is what
+/// they mean (ISO 32000-1 7.3.10). Left alone they would keep their number
+/// through `renumber_objects`, and that number then belongs to some other
+/// object.
+fn null_dangling_references(doc: &mut Document) {
+    let ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    let mut visit = |obj: &mut Object| {
+        if matches!(obj, Object::Reference(id) if !ids.contains(id)) {
+            *obj = Object::Null;
+        }
+    };
+    for obj in doc.objects.values_mut() {
+        for_each_reference(obj, &mut visit);
+    }
+    for (_, value) in doc.trailer.iter_mut() {
+        for_each_reference(value, &mut visit);
+    }
+}
+
 /// The outcome of one optimization attempt: the rewrite (if any) plus the
 /// signatures detected in the input.
 type OptimizeOutcome = (Option<Vec<u8>>, Vec<SignatureInfo>);
@@ -4312,8 +4233,17 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // documents, in which case the restoration pass at save time is a no-op
     // and the output is byte-identical to what it would be without it. See
     // src/reals.rs.
-    let literals = reals::capture(input);
-    let mut doc = Document::load_mem(input)?;
+    #[cfg(test)]
+    tests::panic_if_armed();
+    let Some(literals) = reals::capture(input) else {
+        // Object streams past the token budget: parsing them could exhaust
+        // memory, which nothing below could turn into a pass-through.
+        return Ok((None, Vec::new()));
+    };
+    let mut doc = Document::load_mem_with_options(
+        input,
+        lopdf::LoadOptions::with_max_decompressed_size(limits::MAX_LOAD_STREAM_BYTES),
+    )?;
 
     // Signature detection. Every save path re-serializes from scratch, so a
     // /ByteRange digest is invalidated whether or not any pass touches the
@@ -4369,6 +4299,10 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         {
             return Ok((None, signatures));
         }
+    }
+
+    if lost_objects(&doc) {
+        return Ok((None, signatures));
     }
 
     // The PDF/A decline, decided ONCE here on the input and passed to every
@@ -4459,12 +4393,20 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // re-encode against an immutable &Document, so there is no shared mutable
     // state. Rayon propagates a worker panic to this thread, so the
     // `catch_unwind` boundary in `optimize_with_options` still holds
-    // (`crafted_pdf_panic_is_caught_not_unwound` pins that).
+    // (`panic_in_the_pipeline_returns_the_input` pins that).
     let placements = collect_placements(&doc);
-    let replacements: Vec<Replacement> = placements
-        .par_iter()
-        .filter_map(|(&id, &rendered)| plan_replacement(&doc, id, rendered, options))
-        .collect();
+    let mut replacements: Vec<Replacement> = Vec::new();
+    let mut sized: Vec<(ObjectId, (f32, f32))> = placements.into_iter().collect();
+    sized.sort_unstable_by_key(|(id, _)| *id);
+    for batch in budget_batches(sized, IMAGE_PLAN_BUDGET, |(id, _)| {
+        plan_memory_estimate(&doc, *id)
+    }) {
+        let done: Vec<Replacement> = batch
+            .into_par_iter()
+            .filter_map(|(id, rendered)| plan_replacement(&doc, id, rendered, options))
+            .collect();
+        replacements.extend(done);
+    }
 
     // Plan font subsets on the still-immutable document (read-only; empty
     // when the option is off or anything at all disqualified the document —
@@ -4867,12 +4809,16 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // highest object number. Without this, lopdf 0.41's classic save emits a
     // /Size that's slightly too high, which `qpdf --check` flags (benign, but
     // we want strictly clean output for email recipients / strict readers).
+    null_dangling_references(&mut doc);
     doc.renumber_objects();
 
     strip_stale_xref_trailer_keys(&mut doc);
 
     let handler_floor = encryption.as_ref().map(|plan| plan.min_version);
     let out = save_document(&mut doc, options, &literals, pdfa1, handler_floor)?;
+    // Re-encryption loads the finished file twice; the working document is
+    // done and must not sit in memory beside those copies.
+    drop(doc);
     match encryption {
         None => Ok((Some(out), signatures)),
         // The proof failed somewhere: the input comes back unchanged rather
@@ -5424,6 +5370,7 @@ fn plan_refilter(job: &RefilterJob, backend: DeflateBackend) -> Option<Refilter>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lopdf::content::Content;
     use lopdf::content::Operation;
     use lopdf::{dictionary, Stream};
 
@@ -8620,26 +8567,38 @@ mod tests {
         assert_eq!(out, garbage, "must return original bytes on failure");
     }
 
-    /// Fail-safe contract regression: a crafted PDF that parses but contains
-    /// a malformed JPEG stream must not abort the process. Before the
-    /// `catch_unwind` wrapper in `optimize_with_options`, this could panic in
-    /// the image decoder; the wrapper turns any panic into the same graceful
-    /// fallback as a parse error. This pins that regression so the panic
-    /// boundary can't silently disappear.
+    thread_local! {
+        static PANIC_IN_PIPELINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Called at the top of `try_optimize` in test builds only.
+    pub(crate) fn panic_if_armed() {
+        if PANIC_IN_PIPELINE.with(std::cell::Cell::get) {
+            panic!("injected by a test");
+        }
+    }
+
+    /// A panic inside the pipeline must come back as the input. The panic is
+    /// injected, so this fails if the `catch_unwind` in `optimize_with_report`
+    /// ever goes away.
     #[test]
-    fn crafted_pdf_panic_is_caught_not_unwound() {
+    fn panic_in_the_pipeline_returns_the_input() {
+        let input = build_pdf(400, 100);
+        assert_ne!(optimize(&input), input, "the fixture must be rewritable");
+        PANIC_IN_PIPELINE.with(|p| p.set(true));
+        let caught = std::panic::catch_unwind(|| optimize(&input));
+        PANIC_IN_PIPELINE.with(|p| p.set(false));
+        assert_eq!(caught.expect("the panic escaped"), input);
+    }
+
+    /// A truncated JPEG is an ordinary decode error: the input comes back.
+    #[test]
+    fn truncated_jpeg_returns_the_input() {
         let pdf = build_pdf(400, 100);
-        // Reload, swap the image stream for bytes that will decode-fail in a
-        // way that historically panicked past the `?` operators in
-        // plan_replacement. The fail-safe contract is byte-equality with input.
         let mut doc = Document::load_mem(&pdf).unwrap();
         for obj in doc.objects.values_mut() {
             if let Object::Stream(s) = obj {
                 if matches!(s.dict.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Image") {
-                    // Valid DCTDecode header bytes but truncated body: the JPEG
-                    // decoder will error, not panic. The point is that even if
-                    // it DID panic (as mozjpeg has done on some crafted input),
-                    // the wrapper would catch it and return the original bytes.
                     s.set_content(b"\xff\xd8\xff\xe0".to_vec());
                 }
             }
@@ -8650,7 +8609,7 @@ mod tests {
         let out = optimize(&input);
         assert_eq!(
             out, input,
-            "panic-causing input must return original bytes, not abort"
+            "an undecodable image must leave the file unchanged"
         );
     }
 

@@ -368,24 +368,68 @@ fn options_from(cli: &Cli) -> OptimizeOptions {
 /// copy empty after a crash, a full disk or a kill mid-write, so the input
 /// stays intact until the complete output exists next to it. `rename` is
 /// atomic on the same filesystem, which a sibling path guarantees.
+///
+/// Replacing a file keeps what `rename` would lose: a symlink still points at
+/// the (rewritten) file, and the file keeps its permissions.
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{file_name}.picamatl-tmp"));
+    let existing = std::fs::metadata(path).ok();
+    let target = match existing {
+        Some(_) => std::fs::canonicalize(path)?,
+        None => path.to_path_buf(),
+    };
+    let (tmp, mut file) = create_temporary(&target, existing.is_some())?;
     let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
+        file.write_all(bytes)?;
+        if let Some(meta) = &existing {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &target)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// A new file next to `target`, under a name nobody could have prepared:
+/// `create_new` refuses anything already there, a symlink included. With
+/// `private`, only the owner can read it until its permissions are set.
+fn create_temporary(
+    target: &std::path::Path,
+    private: bool,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::hash::{BuildHasher, Hasher};
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut attempts = 0;
+    loop {
+        // The standard library's per-process random hash keys.
+        let random = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        let tmp = target.with_file_name(format!(".{name}.{random:016x}.picamatl-tmp"));
+        match options.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Expand the input argument into the list of PDFs to process. A directory

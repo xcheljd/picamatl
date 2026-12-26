@@ -32,10 +32,11 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use lopdf::content::{Content, Operation};
+use lopdf::content::Operation;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use crate::deflate::deflate_level9;
+use crate::limits::decode_content_strict;
 use crate::resolve;
 
 /// Recursion bound for the knockout-group scan of nested direct objects.
@@ -351,7 +352,7 @@ fn invisible_paint_removable(doc: &Document, id: ObjectId) -> bool {
     let Some(bytes) = crate::content_stream_plain(doc, stream) else {
         return false;
     };
-    let Ok(content) = Content::decode_strict(&bytes) else {
+    let Some(content) = decode_content_strict(&bytes) else {
         return false;
     };
     content
@@ -392,7 +393,7 @@ fn plan_holder(
     if !bytes.windows(2).any(|w| w == b"Do") {
         return None;
     }
-    let ops = Content::decode_strict(&bytes).ok()?.operations;
+    let ops = decode_content_strict(&bytes)?.operations;
     let spans = op_spans(&bytes)?;
     if spans.len() != ops.len()
         || spans
@@ -493,7 +494,7 @@ fn plan_holder(
         .filter(|(index, _)| !removed.contains(index))
         .map(|(_, op)| op.clone())
         .collect();
-    let reparsed = Content::decode_strict(&content).ok()?.operations;
+    let reparsed = decode_content_strict(&content)?.operations;
     if !crate::operations_equivalent(&expected, &reparsed) {
         return None;
     }
@@ -646,8 +647,22 @@ pub(crate) fn drop_invisible_group_paints(doc: &mut Document, gate: Gate) -> boo
     }
 
     let changed = !edits.is_empty();
+    // A form without /Resources looks names up in whatever draws it, so a
+    // name its caller no longer uses may still be in use there.
+    let names_inherited = !edits.is_empty()
+        && doc.objects.values().any(|obj| {
+            matches!(obj, Object::Stream(s)
+                if matches!(s.dict.get(b"Subtype").map(|t| resolve(doc, t)),
+                    Ok(Object::Name(n)) if n == b"Form")
+                    && !matches!(s.dict.get(b"Resources").map(|r| resolve(doc, r)),
+                        Ok(Object::Dictionary(_))))
+        });
     for edit in edits {
-        let home = exclusive_xobject_home(doc, edit.owner, &refcounts);
+        let home = if names_inherited {
+            None
+        } else {
+            exclusive_xobject_home(doc, edit.owner, &refcounts)
+        };
         let Ok(Object::Stream(stream)) = doc.get_object_mut(edit.stream_id) else {
             continue;
         };

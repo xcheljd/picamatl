@@ -1,0 +1,158 @@
+//! Budgets for untrusted input that a cap on decoded BYTES does not cover.
+//!
+//! `catch_unwind` turns a panic into a pass-through, but not an out-of-memory
+//! abort and not a run that never ends. Two shapes slip past a byte cap:
+//!
+//! - Parsed objects are far larger than their text. A lopdf `Object` is 120
+//!   bytes and a one-operand operation allocates room for four of them, so
+//!   `1 w ` (four bytes) costs over 500. Anything parsed is therefore priced
+//!   in tokens BEFORE the parser runs.
+//! - A JPEG's cost is not its output raster: a progressive frame needs its
+//!   full-size coefficients in memory whatever the decode scale, and every
+//!   scan walks the frame again.
+//!
+//! Exceeding a budget always means "leave this alone", never an error.
+
+use lopdf::content::Content;
+
+/// Most tokens one content stream may hold and still be parsed.
+pub(crate) const MAX_CONTENT_TOKENS: usize = 4_000_000;
+
+/// Most tokens the document's object streams may hold together. Checked
+/// before lopdf parses them into objects at load time.
+pub(crate) const MAX_OBJSTM_TOKENS: usize = 16_000_000;
+
+/// Largest decoded object or cross-reference stream lopdf may load. The token
+/// budget above cannot see an encrypted object stream; this bounds it.
+pub(crate) const MAX_LOAD_STREAM_BYTES: usize = 32 * 1024 * 1024;
+
+/// Most content bytes one document-wide walk may inflate and parse.
+pub(crate) const MAX_WALK_BYTES: usize = 1 << 30;
+
+/// Largest coefficient storage a progressive JPEG may need.
+const MAX_JPEG_COEFFICIENT_BYTES: u64 = 1 << 30;
+
+/// Most scans a JPEG may have. Real progressive files use about ten.
+const MAX_JPEG_SCANS: usize = 100;
+
+/// Upper bound on the PDF tokens in `bytes`, stopping once past `limit`.
+/// Counts token starts: a regular character after a separator, and every
+/// delimiter or sign that can begin a token without one.
+pub(crate) fn token_count(bytes: &[u8], limit: usize) -> usize {
+    let mut count = 0usize;
+    let mut in_token = false;
+    for &b in bytes {
+        match b {
+            0 | b'\t' | b'\n' | 0x0C | b'\r' | b' ' | b']' | b'>' | b')' | b'}' => in_token = false,
+            b'[' | b'<' | b'(' | b'{' | b'/' | b'+' | b'-' | b'.' => {
+                count += 1;
+                in_token = true;
+            }
+            _ if !in_token => {
+                count += 1;
+                in_token = true;
+            }
+            _ => {}
+        }
+        if count > limit {
+            break;
+        }
+    }
+    count
+}
+
+/// `Content::decode_strict` within the token budget.
+pub(crate) fn decode_content_strict(bytes: &[u8]) -> Option<Content> {
+    if token_count(bytes, MAX_CONTENT_TOKENS) > MAX_CONTENT_TOKENS {
+        return None;
+    }
+    Content::decode_strict(bytes).ok()
+}
+
+/// `Content::decode` within the token budget.
+pub(crate) fn decode_content(bytes: &[u8]) -> Option<Content> {
+    if token_count(bytes, MAX_CONTENT_TOKENS) > MAX_CONTENT_TOKENS {
+        return None;
+    }
+    Content::decode(bytes).ok()
+}
+
+/// False for a JPEG whose decode would cost far more than its output raster:
+/// too many scans, or a progressive frame whose coefficients do not fit the
+/// budget. A header this cannot read is left to the real decoders.
+pub(crate) fn jpeg_affordable(data: &[u8]) -> bool {
+    let scans = data
+        .windows(2)
+        .filter(|w| w == b"\xFF\xDA")
+        .take(MAX_JPEG_SCANS + 1)
+        .count();
+    if scans > MAX_JPEG_SCANS {
+        return false;
+    }
+    let Some(frame) = crate::cmyk::jpeg_frame_info(data) else {
+        return true;
+    };
+    // A single-scan sequential frame is decoded row by row. Everything else
+    // buffers whole-frame coefficients, two bytes per sample.
+    if !frame.progressive && scans <= 1 {
+        return true;
+    }
+    let samples =
+        u64::from(frame.width) * u64::from(frame.height) * u64::from(frame.components.max(1));
+    samples * 2 <= MAX_JPEG_COEFFICIENT_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_count_is_an_upper_bound_on_operands_and_operators() {
+        for src in [
+            &b"q 1 0 0 1 0 0 cm /Im0 Do Q"[..],
+            b"[(a)-5(b).5]TJ",
+            b"1-2-3.4.5 re",
+            b"/A/B/C gs",
+            b"<</K[1 2]/N/M>>BDC",
+        ] {
+            let ops = Content::decode(src).unwrap().operations;
+            let real: usize = ops.iter().map(|o| 1 + o.operands.len()).sum();
+            assert!(token_count(src, usize::MAX) >= real, "{src:?}");
+        }
+        assert_eq!(token_count(b"1 1 1 1 1 1", 3), 4, "stops past the limit");
+    }
+
+    #[test]
+    fn oversized_content_is_not_parsed() {
+        let bomb = b"1 ".repeat(MAX_CONTENT_TOKENS + 1);
+        assert!(decode_content(&bomb).is_none());
+        assert!(decode_content_strict(&bomb).is_none());
+        assert!(decode_content_strict(b"q Q").is_some());
+    }
+
+    /// SOI, one SOF with the given geometry, then `scans` SOS markers.
+    fn jpeg(sof: u8, w: u16, h: u16, comps: u8, scans: usize) -> Vec<u8> {
+        let mut d = vec![0xFF, 0xD8, 0xFF, sof, 0, 8 + 3 * comps, 8];
+        d.extend(h.to_be_bytes());
+        d.extend(w.to_be_bytes());
+        d.push(comps);
+        for c in 0..comps {
+            d.extend([c + 1, 0x11, 0]);
+        }
+        for _ in 0..scans {
+            d.extend([0xFF, 0xDA, 0, 2]);
+        }
+        d
+    }
+
+    #[test]
+    fn jpeg_budget_prices_coefficients_and_scans() {
+        assert!(jpeg_affordable(&jpeg(0xC2, 6000, 4000, 3, 10)));
+        assert!(!jpeg_affordable(&jpeg(0xC2, 30000, 30000, 1, 1)));
+        assert!(!jpeg_affordable(&jpeg(0xC2, 16000, 16000, 1, 20_000)));
+        assert!(!jpeg_affordable(&jpeg(0xC0, 30000, 30000, 3, 3)));
+        // One sequential scan streams; the raster budget covers it.
+        assert!(jpeg_affordable(&jpeg(0xC0, 30000, 30000, 1, 1)));
+        assert!(jpeg_affordable(b"not a jpeg"));
+    }
+}
