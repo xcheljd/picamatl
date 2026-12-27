@@ -7,7 +7,7 @@ predicted.
 
 Both landed. One has a scope gap, stated plainly in §3.
 
-Probe/driver scripts are committed as `scripts/h5_*.py`; measurements are
+Probe/driver scripts are committed as `scripts/archive/h5_*.py`; measurements are
 taken on **picamatl's own output**, never on the inputs, with the round-4 binary
 (`88d05ae`) rebuilt for the before column.
 
@@ -24,7 +24,7 @@ Corpus totals over adobe-spec + arxiv-attention + irs-1040gi + nist-ssdf.
 Round 4 predicted 59,714 (item 1) + 31,574 (item 12) = 91,288 recoverable;
 round 5 delivers **89,520**, at 98%.
 
-Full per-file matrix (`scripts/h5_matrix.py`, run once per binary):
+Full per-file matrix (`scripts/archive/h5_matrix.py`, run once per binary):
 
 | config | adobe-spec | arxiv-attention | irs-1040gi | nist-ssdf |
 |---|---|---|---|---|
@@ -100,7 +100,7 @@ same additional bits, i.e. the same coefficients. Nothing ships unverified.
 
 ### Measured
 
-`scripts/h5_jpegcorpus.sh` over 270 raw `/DCTDecode` payloads extracted from
+`scripts/archive/h5_jpegcorpus.sh` over 270 raw `/DCTDecode` payloads extracted from
 picamatl's round-4 output:
 
 | | streams | bytes |
@@ -168,7 +168,7 @@ Two layers, both on by default in the product, not just in tests:
 
 Plus the usual strictly-smaller guard.
 
-`scripts/h5_cff_declines.py` and the `cffhint::tests::corpus_report` harness
+`scripts/archive/h5_cff_declines.py` and the `cffhint::tests::corpus_report` harness
 (`#[ignore]`, needs `PICAMATL_CFF_DIR`) over all 80 Type1C programs in picamatl's
 own output:
 
@@ -281,7 +281,7 @@ Run at each commit:
   against the existing `cffmerge`/`type1` CFF primitives, which grew four
   `pub(crate)` re-exports and no new code).
 
-Per-file (`scripts/h5_gates.py`):
+Per-file (`scripts/archive/h5_gates.py`):
 
 | file | config | render | pdftotext | pass-2 | `gs -sDEVICE=nullpage` |
 |---|---|---|---|---|---|
@@ -308,12 +308,12 @@ their round-3/4 gates unchanged.
 
 | script | what it does |
 |---|---|
-| `scripts/h5_run.py` | corpus run + delta against the round-4 baseline |
-| `scripts/h5_matrix.py` | the five-config size matrix, for one binary |
-| `scripts/h5_gates.py` | render / pdftotext / pass-2 / `gs` gates for one file |
-| `scripts/h5_jpegcorpus.sh` | drives the `jpeghuff` corpus harness |
-| `scripts/h5_cffhint.py` | isolates the CFF-strip contribution — **needs a temporary `PICAMATL_NO_CFFHINT` escape hatch that is deliberately not in the shipped code**; re-add it locally to re-run |
-| `scripts/h5_cff_declines.py` | explains a declined Type1C program (subr counts, subrs carrying hints) |
+| `scripts/archive/h5_run.py` | corpus run + delta against the round-4 baseline |
+| `scripts/archive/h5_matrix.py` | the five-config size matrix, for one binary |
+| `scripts/archive/h5_gates.py` | render / pdftotext / pass-2 / `gs` gates for one file |
+| `scripts/archive/h5_jpegcorpus.sh` | drives the `jpeghuff` corpus harness |
+| `scripts/archive/h5_cffhint.py` | isolates the CFF-strip contribution — **needs a temporary `PICAMATL_NO_CFFHINT` escape hatch that is deliberately not in the shipped code**; re-add it locally to re-run |
+| `scripts/archive/h5_cff_declines.py` | explains a declined Type1C program (subr counts, subrs carrying hints) |
 
 ## 6. Where the remaining headroom sits
 

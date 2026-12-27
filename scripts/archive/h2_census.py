@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hunt2 census: where are the bytes in a PDF? Group streams by role.
 
-Usage: python3 scripts/h2_census.py file.pdf [...]
+Usage: python3 scripts/archive/h2_census.py file.pdf [...]
 """
 import collections, sys
 import pikepdf

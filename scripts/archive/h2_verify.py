@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hunt2 verify: render-identity (pdftoppm sha256), pass-2 idempotence, optional gs.
 
-Usage: python3 scripts/h2_verify.py in.pdf out.pdf [pages] [--gs]
+Usage: python3 scripts/archive/h2_verify.py in.pdf out.pdf [pages] [--gs]
 """
 import hashlib, os, subprocess, sys, tempfile
 

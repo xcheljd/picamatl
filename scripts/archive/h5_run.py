@@ -2,7 +2,7 @@
 """hunt5 driver: regenerate the corpus outputs and print the size delta against
 the round-4 baseline in target/scratch/h4.
 
-Usage: python3 scripts/h5_run.py [--suffix def] [-- picamatl flags...]
+Usage: python3 scripts/archive/h5_run.py [--suffix def] [-- picamatl flags...]
 """
 import os
 import subprocess

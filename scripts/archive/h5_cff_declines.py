@@ -3,7 +3,7 @@
 subroutine counts and whether any reachable subroutine contains a hint
 operator (the precondition src/cffhint.rs enforces).
 
-Usage: python3 scripts/h5_cff_declines.py <file.cff> ...
+Usage: python3 scripts/archive/h5_cff_declines.py <file.cff> ...
 """
 import io
 import sys

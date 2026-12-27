@@ -22,7 +22,7 @@ See above — exact dups: 0 everywhere; family-level multi-embed merge is the re
 
 ## Image census
 
-Method: pikepdf XObject walk (one-off probe scripts, removed 2026-08-25 — superseded by the committed `scripts/h2_*` series). Stored bytes = `len(read_raw_bytes())` (verified vs `/Length`). All FlateDecode images in adobe/nist are `[/Indexed [/ICCBased N=3] ...]`; arxiv's are plain `/DeviceRGB`.
+Method: pikepdf XObject walk (one-off probe scripts, removed 2026-08-25 — superseded by the committed `scripts/archive/h2_*` series). Stored bytes = `len(read_raw_bytes())` (verified vs `/Length`). All FlateDecode images in adobe/nist are `[/Indexed [/ICCBased N=3] ...]`; arxiv's are plain `/DeviceRGB`.
 
 | file | images | total stored | by filter |
 |---|---|---|---|
@@ -61,12 +61,12 @@ Confirmed dead ends this round: gray-in-RGB conversion (0 B), adobe indexed repa
 # Implementation pass (same round, output-side measurements)
 
 Everything below measures **picamatl's output**, not the input, using
-`scripts/h2_*.py` (bench, byte census, TTF table dump, TTF near-dup diff, CFF
+`scripts/archive/h2_*.py` (bench, byte census, TTF table dump, TTF near-dup diff, CFF
 dup, depth-reduction repack, family-merge headroom, verify harness). Gates for
 every lossless claim: `pdftoppm` sha256 render-identity, pass-2 idempotence,
 `gs -sDEVICE=nullpage`, plus `cargo test --release` / clippy / fmt.
 
-## Where the bytes are in the *default output* (`scripts/h2_census.py`)
+## Where the bytes are in the *default output* (`scripts/archive/h2_census.py`)
 
 | file | biggest buckets (share of output) |
 |---|---|
@@ -86,7 +86,7 @@ The "arxiv ArialMT ×5" group above does **not** need union subsetting to
 collapse most of the way. After picamatl's own subsetting, those programs are
 byte-identical **except** the six-letter `ABCDEF+` tag inside the `name` table
 and `head.checkSumAdjustment` (which the tag perturbs) — glyf/loca/cmap/hmtx
-match exactly (`scripts/h2_ttf_diff.py`). Masking the tags to `AAAAAA` and
+match exactly (`scripts/archive/h2_ttf_diff.py`). Masking the tags to `AAAAAA` and
 repairing both checksums makes them byte-equal, so the existing stream dedup
 shares one program. The subset tag a viewer reads comes from `/BaseFont`,
 which picamatl already rewrites from a content hash.
@@ -107,7 +107,7 @@ provenance and breaks PDF/A and PDF/UA identification, hence opt-in beside
 
 - **Same-family union subsetting.** Headroom *remaining after* the tag-masking
   dedup, Σ−max per family measured on the output
-  (`scripts/h2_family_merge.py`): irs-1040gi **108,621 B (2.5%)**, adobe-spec
+  (`scripts/archive/h2_family_merge.py`): irs-1040gi **108,621 B (2.5%)**, adobe-spec
   18,009 (0.25%), arxiv-attention 13,983 (0.9%), nist 0. So the ranking-table
   #1 (arxiv, est 388 KB input-side) is now ~90% collected by the cheap fix,
   and the residual lever is #2 (irs). irs's fragments are CFF/Type1C with
@@ -121,9 +121,9 @@ provenance and breaks PDF/A and PDF/UA identification, hence opt-in beside
 ## Dead ends measured in this pass (<1%, dropped per brief)
 
 - **CFF (`/Type1C`) dedup keyed on bytes-minus-Name-INDEX**
-  (`scripts/h2_cff_dup.py`) — the CFF analogue of the shipped TT fix: irs
+  (`scripts/archive/h2_cff_dup.py`) — the CFF analogue of the shipped TT fix: irs
   8,259 B (0.19%), adobe 0, arxiv 0; exact CFF dups 0. Does not pay.
-- **Lossless bit-depth reduction on the output** (`scripts/h2_depth.py`, real
+- **Lossless bit-depth reduction on the output** (`scripts/archive/h2_depth.py`, real
   repack + re-deflate): nist **1,700 B (0.3%)**, adobe 117 B, arxiv/irs 0.
   (The input-side estimate of 3,797 B above shrinks once picamatl's own
   downsampling has already run.) `/DeviceGray` images on an n-bit ladder:
@@ -134,7 +134,7 @@ provenance and breaks PDF/A and PDF/UA identification, hence opt-in beside
 
 ## Font-table overhead observed (not acted on)
 
-`scripts/h2_ttf_tables.py` over nist's 10 subsets: glyf 174,688 B, but hinting
+`scripts/archive/h2_ttf_tables.py` over nist's 10 subsets: glyf 174,688 B, but hinting
 (`prep` 37,538 + `fpgm` 20,197 + `cvt ` 19,586 = **77 KB decoded**) and `name`
 12,926 B ride along. Dropping hinting is a real win on hinting-heavy files but
 changes rasterization at small sizes — not lossless under the pixel-identity

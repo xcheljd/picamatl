@@ -3,7 +3,7 @@
 configuration and print a size table.
 
 Usage:
-  python3 scripts/h5_matrix.py <binary> <out-dir-suffix>
+  python3 scripts/archive/h5_matrix.py <binary> <out-dir-suffix>
 
 Run it once with the round-4 binary and once with the round-5 one, then diff
 the two tables to attribute each row.

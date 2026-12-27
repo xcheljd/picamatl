@@ -6,7 +6,7 @@ numbers, which rejections hold. Two of them do not.
 
 All measurements are taken on **picamatl's own output** (`target/scratch/h4/`,
 regenerated at HEAD; the default numbers reproduce the HUNT3 table exactly),
-never on the inputs. Probe scripts are committed as `scripts/h4_*.py`.
+never on the inputs. Probe scripts are committed as `scripts/archive/h4_*.py`.
 
 ## Verdict table
 
@@ -29,7 +29,7 @@ never on the inputs. Probe scripts are committed as `scripts/h4_*.py`.
 
 ### Item 1 — pass-through JPEGs carry unoptimised Huffman tables (+59,714 B)
 
-`scripts/h4_jpegtran.py`. Running `jpegtran -optimize` over every `DCTDecode`
+`scripts/archive/h4_jpegtran.py`. Running `jpegtran -optimize` over every `DCTDecode`
 stream in the default output is **strictly lossless** — DCT coefficients are
 untouched, only the Huffman tables are rebuilt — and PIL confirms bit-identical
 decoded pixels on all 200 streams. The split:
@@ -57,7 +57,7 @@ candidate of the round, and default-eligible.**
 
 ### Item 12 — CFF hint stripping, the Type1C analogue of `--strip-hinting` (+31,574 B)
 
-`scripts/h4_cff_hints_token.py` models what a Rust implementation would do:
+`scripts/archive/h4_cff_hints_token.py` models what a Rust implementation would do:
 decompile each Type2 charstring to its token program, drop
 `hstem`/`vstem`/`hstemhm`/`vstemhm`/`hintmask`/`cntrmask` with their operands,
 re-fold the leading width operand, recompile. Coordinates stay the original
@@ -86,7 +86,7 @@ TrueType-only, so extending it is a widening of its meaning, not a new flag.
 
 ## The corrected number for item 10, and a HUNT3 correction
 
-`scripts/h4_cff_semantic.py` builds the actual merged union font (fontTools,
+`scripts/archive/h4_cff_semantic.py` builds the actual merged union font (fontTools,
 charstrings re-encoded from outlines, subrs dropped) and measures its zlib-9
 size against the group's current streams — rather than the Σ−max heuristic that
 produced "18 KB".
@@ -108,7 +108,7 @@ charstring re-encoder in Rust; the deferral stands, at half the advertised size.
 
 **HUNT3 said "fonttools-probe confirms all adobe conflicts are
 outline-identical." That is wrong.** The fragments differ by ±1 unit on real
-coordinates (`scripts/h4_cff_probe.py`: MyriadPro-Regular `hyphen` is
+coordinates (`scripts/archive/h4_cff_probe.py`: MyriadPro-Regular `hyphen` is
 `(30,303)→(277,303)` in one fragment and `(30,302)→(277,302)` in another) and,
 in a few glyphs, by contour start point. Separate subsetting runs re-rounded the
 outlines. An exact-outline interpreter tier would therefore have recovered 679 B,
@@ -116,7 +116,7 @@ not 18 KB — the recommendation was sound in direction but off by 26×.
 
 ## Item 11 — the ladder is provably unreachable
 
-New test `lossy_quality_ladder_has_no_reachable_trigger` (src/lib.rs). It feeds
+New test `lossy_quality_ladder_has_no_reachable_trigger` (src/tests.rs). It feeds
 `encode_jpeg` the worst input a DCT can get — per-channel independent uniform
 noise — and pins two facts:
 

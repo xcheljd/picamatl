@@ -4,7 +4,7 @@ pdftotext equality, second-pass idempotence, and (optionally) a Ghostscript
 nullpage interpretation.
 
 Usage:
-  python3 scripts/h5_gates.py <ref.pdf> <new.pdf> [--gs] [--dpi 72]
+  python3 scripts/archive/h5_gates.py <ref.pdf> <new.pdf> [--gs] [--dpi 72]
                               [--pass2-flags "--strip-hinting ..."]
 
 The render check reports per-page hash equality *and*, when hashes differ,

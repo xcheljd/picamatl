@@ -291,11 +291,13 @@ unchanged: a PDF/A-1 rewrite that is not strictly smaller ships the input.
 
 ## Source layout
 
-Line counts are `wc -l` at `4e85845` and include each module's unit tests.
+Line counts are `wc -l` at `4e85845` unless noted, and include each module's
+unit tests; those of `lib.rs` are in `tests.rs`.
 
 | File | Lines | What lives there |
 |---|---|---|
-| `src/lib.rs` | ~12.2K | The orchestrator: `OptimizeOptions`, the `plan_*` family, `try_optimize`, the fail-safe boundary, the `fuzz_api` module (`fuzzing` feature only), and the bulk of tests |
+| `src/lib.rs` | ~5.5K | The orchestrator: `OptimizeOptions`, the `plan_*` family, `try_optimize`, the fail-safe boundary, the `fuzz_api` module (`fuzzing` feature only) |
+| `src/tests.rs` | ~6.8K | Tests of the pipeline and the planners in `lib.rs`, and the PDF builders other modules' tests share (split from `lib.rs` after 0.4.7) |
 | `src/fonts.rs` | ~4.3K | Font subsetting + Type1→CFF conversion, and the PDF/A decisions (`pdfa_declined`, `pdfa1_kept`) |
 | `src/type1.rs` | ~2.1K | Type1 interpreter |
 | `src/jpeghuff.rs` | ~1.9K | Lossless Huffman-table re-encoder |

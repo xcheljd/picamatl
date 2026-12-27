@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hunt2 bench: run picamatl over the corpus with given flags and print sizes.
 
-Usage: python3 scripts/h2_bench.py TAG [flags...]
+Usage: python3 scripts/archive/h2_bench.py TAG [flags...]
 """
 import os, subprocess, sys
 

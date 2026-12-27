@@ -3,7 +3,7 @@
 with the same flags, once with PICAMATL_NO_CFFHINT=1 (a temporary escape hatch
 kept only while measuring).
 
-Usage: python3 scripts/h5_cffhint.py [picamatl flags...]
+Usage: python3 scripts/archive/h5_cffhint.py [picamatl flags...]
 """
 import os
 import subprocess
