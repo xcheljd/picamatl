@@ -1633,6 +1633,29 @@ fn num_glyphs(font: &[u8]) -> Option<u16> {
     None
 }
 
+/// Subset `font` to the remapper's glyphs, and again while that shrinks the
+/// stored size. The subsetter can lay out its own output more tightly, and
+/// what one run leaves the next would take, changing a finished file.
+fn settled_subset(font: &[u8], remapper: &GlyphRemapper) -> Option<Vec<u8>> {
+    let mut subset = subsetter::subset(font, 0, remapper).ok()?;
+    let mut stored = deflate_level9(&subset)?.len();
+    // The kept glyphs are 0..n in the subset, so subsetting it again moves
+    // no glyph id.
+    let kept: Vec<u16> = (0..remapper.num_gids()).collect();
+    let kept = GlyphRemapper::new_from_glyphs_sorted(&kept);
+    for _ in 0..3 {
+        let Ok(again) = subsetter::subset(&subset, 0, &kept) else {
+            break;
+        };
+        let again_stored = deflate_level9(&again)?.len();
+        if again_stored >= stored {
+            break;
+        }
+        (subset, stored) = (again, again_stored);
+    }
+    Some(subset)
+}
+
 /// Deterministic 6-letter subset tag derived from the subset bytes (FNV-1a;
 /// no randomness, so outputs are reproducible).
 fn subset_tag(data: &[u8]) -> [u8; 6] {
@@ -1808,7 +1831,7 @@ fn plan_cid_group(
     }
     let gid_list: Vec<u16> = gids.iter().copied().collect();
     let remapper = GlyphRemapper::new_from_glyphs_sorted(&gid_list);
-    let subset = subsetter::subset(&font_bytes, 0, &remapper).ok()?;
+    let subset = settled_subset(&font_bytes, &remapper)?;
     let subset = if strip_hinting {
         truetype::strip_hinting(&subset).unwrap_or(subset)
     } else {
@@ -2161,7 +2184,7 @@ fn plan_simple_group(
 
     let gid_list: Vec<u16> = gids.iter().copied().collect();
     let remapper = GlyphRemapper::new_from_glyphs_sorted(&gid_list);
-    let subset = subsetter::subset(&font_bytes, 0, &remapper).ok()?;
+    let subset = settled_subset(&font_bytes, &remapper)?;
     if num_glyphs(&subset)? < remapper.num_gids() {
         return None;
     }

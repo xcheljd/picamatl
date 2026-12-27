@@ -4468,6 +4468,12 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
             None => false,
         };
 
+    // Merge duplicate dictionaries before planning, not only at the end: a
+    // font program shared by two copies of one font, only one of them drawn
+    // with, was declined here and subset by the NEXT run. Not counted as
+    // work, like the fixpoint below, which also explains the loop.
+    while dedup_objects(&mut doc) | dedup_streams(&mut doc) {}
+
     // Minify page/Form content streams before anything parses them: the
     // planners below then read the same (verified-equivalent) operations from
     // smaller bytes. Counts as work — a file whose only win is a genuinely
