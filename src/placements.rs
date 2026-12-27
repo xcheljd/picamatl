@@ -140,6 +140,9 @@ struct Walk<'a> {
     sizes: HashMap<ObjectId, (f32, f32)>,
     /// Images some unmeasured use can draw.
     blocked: HashSet<ObjectId>,
+    /// A pattern, Type 3 glyph, soft-mask group or appearance without
+    /// `/Resources` draws XObjects: any page's names may be meant.
+    unnamed_draws: bool,
     /// Forms walked at least once.
     walked: HashSet<ObjectId>,
     /// Forms whose images were already blocked.
@@ -318,6 +321,26 @@ impl<'a> Walk<'a> {
         within_budget
     }
 
+    /// Whether a content stream may hold a `Do`. Unreadable counts as yes.
+    fn may_draw(&self, content: &Object) -> bool {
+        let Ok(stream) = resolve(self.doc, content).as_stream() else {
+            return false;
+        };
+        content_stream_plain(self.doc, stream).is_none_or(|b| b.windows(2).any(|w| w == b"Do"))
+    }
+
+    /// Whether any of `contents` draws names that `owner` does not define.
+    fn draws_unnamed<'o>(
+        &self,
+        owner: &Dictionary,
+        mut contents: impl Iterator<Item = &'o Object>,
+    ) -> bool {
+        let own = owner
+            .get(b"Resources")
+            .is_ok_and(|r| resolve(self.doc, r).as_dict().is_ok());
+        !own && contents.any(|c| self.may_draw(c))
+    }
+
     /// Block the images of every content stream the page walk cannot measure.
     fn block_unwalked(&mut self) {
         let mut roots: Vec<ObjectId> = Vec::new();
@@ -329,7 +352,33 @@ impl<'a> Walk<'a> {
                     roots.push(id);
                 }
             }
+            let named = roots.len();
             self.unwalked_roots(obj, &mut roots);
+            // Everything `unwalked_roots` adds is drawn without a caller.
+            self.unnamed_draws |= roots[named..].iter().any(|id| {
+                self.doc.get_object(*id).is_ok_and(|root| {
+                    root.as_stream().is_ok_and(|s| {
+                        !matches!(s.dict.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Image")
+                            && self.draws_unnamed(&s.dict, std::iter::once(root))
+                    })
+                })
+            });
+            let font = obj.as_dict().ok().filter(|d| {
+                matches!(d.get(b"Subtype").map(|s| resolve(self.doc, s)),
+                    Ok(Object::Name(n)) if n == b"Type3")
+            });
+            if let Some(font) = font {
+                let procs = font
+                    .get(b"CharProcs")
+                    .ok()
+                    .and_then(|p| resolve(self.doc, p).as_dict().ok());
+                self.unnamed_draws |= procs
+                    .is_some_and(|p| self.draws_unnamed(font, p.iter().map(|(_, glyph)| glyph)));
+            }
+            let pattern = obj.as_stream().ok().filter(|s| s.dict.has(b"PatternType"));
+            if let Some(pattern) = pattern {
+                self.unnamed_draws |= self.draws_unnamed(&pattern.dict, std::iter::once(obj));
+            }
         }
         self.block_xobjects(roots);
     }
@@ -368,6 +417,13 @@ impl<'a> Walk<'a> {
         }
         if is(b"S", b"Alpha") || is(b"S", b"Luminosity") {
             if let Ok(Object::Reference(id)) = dict.get(b"G") {
+                roots.push(*id);
+            }
+        }
+        // An image that is also another image's mask has a use the
+        // walk does not measure.
+        for key in [&b"SMask"[..], b"Mask"] {
+            if let Ok(Object::Reference(id)) = dict.get(key) {
                 roots.push(*id);
             }
         }
@@ -410,6 +466,7 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
         doc,
         sizes: HashMap::new(),
         blocked: HashSet::new(),
+        unnamed_draws: false,
         walked: HashSet::new(),
         block_seen: HashSet::new(),
         parsed: HashMap::new(),
@@ -445,6 +502,9 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
         }
     }
     walk.block_unwalked();
+    if walk.unnamed_draws {
+        return HashMap::new();
+    }
     let Walk {
         mut sizes, blocked, ..
     } = walk;

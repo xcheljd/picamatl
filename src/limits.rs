@@ -34,7 +34,7 @@ pub(crate) const MAX_LOAD_STREAM_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_WALK_BYTES: usize = 1 << 30;
 
 /// Largest coefficient storage a progressive JPEG may need.
-const MAX_JPEG_COEFFICIENT_BYTES: u64 = 1 << 30;
+const MAX_JPEG_COEFFICIENT_BYTES: u64 = 1 << 29;
 
 /// Most scans a JPEG may have. Real progressive files use about ten.
 const MAX_JPEG_SCANS: usize = 100;
@@ -135,29 +135,47 @@ impl Iterator for StrictOps<'_> {
     }
 }
 
-/// False for a JPEG whose decode would cost far more than its output raster:
-/// too many scans, or a progressive frame whose coefficients do not fit the
-/// budget. A header this cannot read is left to the real decoders.
-pub(crate) fn jpeg_affordable(data: &[u8]) -> bool {
-    let scans = data
+/// What decoding a JPEG takes, from its header alone.
+pub(crate) struct JpegCost {
+    /// Pixels in the frame.
+    pub(crate) pixels: u64,
+    /// Bytes of coefficients held for the whole frame, whatever the output
+    /// scale. Zero when the decoder can go row by row.
+    pub(crate) buffered: u64,
+}
+
+/// `None` for a header this cannot read, or too many scans.
+pub(crate) fn jpeg_cost(data: &[u8]) -> Option<JpegCost> {
+    let mut starts = data
         .windows(2)
-        .filter(|w| w == b"\xFF\xDA")
-        .take(MAX_JPEG_SCANS + 1)
-        .count();
+        .enumerate()
+        .filter(|(_, w)| *w == b"\xFF\xDA")
+        .map(|(at, _)| at)
+        .take(MAX_JPEG_SCANS + 1);
+    let first = starts.next();
+    let scans = usize::from(first.is_some()) + starts.count();
     if scans > MAX_JPEG_SCANS {
-        return false;
+        return None;
     }
-    let Some(frame) = crate::cmyk::jpeg_frame_info(data) else {
-        return true;
+    let frame = crate::cmyk::jpeg_frame_info(data)?;
+    let pixels = u64::from(frame.width) * u64::from(frame.height);
+    // Only one sequential scan holding every component is decoded row by
+    // row. Marker, two length bytes, then the scan's component count.
+    let in_scan = first.and_then(|at| data.get(at + 4)).copied();
+    let by_row = !frame.progressive && scans <= 1 && in_scan.is_none_or(|n| n == frame.components);
+    let buffered = if by_row {
+        0
+    } else {
+        pixels * u64::from(frame.components.max(1)) * 2
     };
-    // A single-scan sequential frame is decoded row by row. Everything else
-    // buffers whole-frame coefficients, two bytes per sample.
-    if !frame.progressive && scans <= 1 {
-        return true;
-    }
-    let samples =
-        u64::from(frame.width) * u64::from(frame.height) * u64::from(frame.components.max(1));
-    samples * 2 <= MAX_JPEG_COEFFICIENT_BYTES
+    Some(JpegCost { pixels, buffered })
+}
+
+/// False for a JPEG whose decode would cost far more than its output raster,
+/// and for one whose header cannot be read: libjpeg is more forgiving, and
+/// would decode what was never priced.
+pub(crate) fn jpeg_affordable(data: &[u8]) -> bool {
+    jpeg_cost(data).is_some_and(|c| c.buffered <= MAX_JPEG_COEFFICIENT_BYTES)
 }
 
 #[cfg(test)]
@@ -247,7 +265,7 @@ mod tests {
             d.extend([c + 1, 0x11, 0]);
         }
         for _ in 0..scans {
-            d.extend([0xFF, 0xDA, 0, 2]);
+            d.extend([0xFF, 0xDA, 0, 6 + 2 * comps, comps]);
         }
         d
     }
@@ -260,6 +278,14 @@ mod tests {
         assert!(!jpeg_affordable(&jpeg(0xC0, 30000, 30000, 3, 3)));
         // One sequential scan streams; the raster budget covers it.
         assert!(jpeg_affordable(&jpeg(0xC0, 30000, 30000, 1, 1)));
-        assert!(jpeg_affordable(b"not a jpeg"));
+        // Unless that scan holds only one of the components.
+        let mut partial = jpeg(0xC0, 30000, 30000, 3, 1);
+        *partial.last_mut().unwrap() = 1;
+        assert!(!jpeg_affordable(&partial));
+        // A header the strict walk cannot follow is not priced at all.
+        let mut junk = jpeg(0xC2, 100, 100, 3, 1);
+        assert!(jpeg_affordable(&junk));
+        junk.insert(2, 0);
+        assert!(!jpeg_affordable(&junk));
     }
 }

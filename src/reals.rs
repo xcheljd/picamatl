@@ -65,7 +65,14 @@ use crate::MAX_REDEFLATE_BYTES;
 #[derive(Default, Debug)]
 pub(crate) struct RealLiterals {
     exact: HashMap<u32, Vec<u8>>,
+    /// Bit patterns of the values an `f32` moves by more than
+    /// [`COARSE_ERROR`]: the output must not hold one in rounded form.
+    coarse: HashSet<u32>,
 }
+
+/// Rounding a viewer could show: a coordinate this far off, in units, is
+/// restored or the file is left alone.
+const COARSE_ERROR: f64 = 0.005;
 
 impl RealLiterals {
     pub(crate) fn is_empty(&self) -> bool {
@@ -76,14 +83,9 @@ impl RealLiterals {
     /// lopdf's shortest `f32` print of a captured value and differs from the
     /// input's own text for it.
     fn replacement(&self, printed: &[u8]) -> Option<&[u8]> {
-        // Integer-valued reals print without a fraction under `{}` — `1` for
-        // `1.0`, indistinguishable from `Integer(1)` (lopdf 0.47's writer itself
-        // prints `Real(1.0)` as `1.0`, which the `{}` check below never
-        // matches). Restoring a `1` would rewrite every `/Length 1`,
-        // `/Count 1` and `/Size 1` in the file into a real, so a literal that
-        // rounds to a whole number (`0.999999999` -> `1`) is simply left
-        // rounded. The value it would move is a billionth of a unit; the
-        // damage would be a broken document.
+        // `Integer(1)` prints without a fraction and must never become a
+        // real: that would break every `/Length 1` and `/Count 1`. A
+        // `Real(1.0)` prints as `1.0`, so the fraction tells them apart.
         if !printed.contains(&b'.') {
             return None;
         }
@@ -95,7 +97,10 @@ impl RealLiterals {
         let exact = self.exact.get(&value.to_bits())?;
         // Only ever lengthen lopdf's own shortest print: a token that is
         // already the full literal (or any other spelling) is left alone.
-        if format!("{value}").as_bytes() != printed || exact.as_slice() == printed {
+        let shortest = format!("{value}");
+        let own_print = shortest.as_bytes() == printed
+            || (!shortest.contains('.') && format!("{shortest}.0").as_bytes() == printed);
+        if !own_print || exact.as_slice() == printed {
             return None;
         }
         Some(exact)
@@ -115,6 +120,7 @@ impl RealLiterals {
 pub(crate) fn capture(input: &[u8]) -> Option<RealLiterals> {
     let mut exact: HashMap<u32, (f64, Vec<u8>)> = HashMap::new();
     let mut poisoned: HashSet<u32> = HashSet::new();
+    let mut coarse: HashSet<u32> = HashSet::new();
 
     let mut note = |token: &[u8]| {
         let Ok(text) = std::str::from_utf8(token) else {
@@ -136,6 +142,9 @@ pub(crate) fn capture(input: &[u8]) -> Option<RealLiterals> {
             // this value is off limits.
             poisoned.insert(bits);
             return;
+        }
+        if (f64::from(narrow) - wide).abs() > COARSE_ERROR {
+            coarse.insert(bits);
         }
         match exact.get(&bits) {
             Some((seen, _)) if *seen == wide => {}
@@ -168,21 +177,43 @@ pub(crate) fn capture(input: &[u8]) -> Option<RealLiterals> {
             .filter(|(bits, _)| !poisoned.contains(bits))
             .map(|(bits, (_, text))| (bits, text))
             .collect(),
+        coarse,
     })
 }
 
 /// Put the captured literals back into a just-serialized document.
 ///
 /// Returns `out` untouched whenever there is nothing to restore or anything at
-/// all about the file's shape is not what lopdf's writer emits.
-pub(crate) fn restore(out: Vec<u8>, literals: &RealLiterals) -> Vec<u8> {
-    if literals.is_empty() {
-        return out;
-    }
-    match try_restore(&out, literals) {
-        Some(patched) => patched,
-        None => out,
-    }
+/// all about the file's shape is not what lopdf's writer emits. `None` when
+/// that would leave a coordinate visibly off: the caller must not ship it.
+pub(crate) fn restore(out: Vec<u8>, literals: &RealLiterals) -> Option<Vec<u8>> {
+    let out = if literals.is_empty() {
+        out
+    } else {
+        try_restore(&out, literals).unwrap_or(out)
+    };
+    (literals.coarse.is_empty() || !rounded_left(&out, literals)).then_some(out)
+}
+
+/// Whether `out` still holds the rounded form of a coarse value.
+fn rounded_left(out: &[u8], literals: &RealLiterals) -> bool {
+    let mut left = false;
+    let mut note = |token: &[u8]| {
+        let Some(text) = std::str::from_utf8(token).ok().filter(|t| t.contains('.')) else {
+            return;
+        };
+        let (Ok(wide), Ok(narrow)) = (text.parse::<f64>(), text.parse::<f32>()) else {
+            return;
+        };
+        left |= literals.coarse.contains(&narrow.to_bits())
+            && format!("{narrow}").parse::<f64>() == Ok(wide);
+    };
+    scan_reals(out, true, &mut note);
+    let all_read = visit_objstm_payloads(out, |payload| {
+        scan_reals(payload, false, &mut note);
+        true
+    });
+    left || !all_read
 }
 
 /// One byte-range replacement in the output.
@@ -785,9 +816,16 @@ fn scan_reals_positions(data: &[u8], skip_streams: bool, on_real: &mut dyn FnMut
                     .get(i + b"stream".len())
                     .is_some_and(|b| matches!(*b, b'\r' | b'\n')) =>
             {
-                match find_sub(data, b"endstream", i) {
-                    Some(end) => i = end + b"endstream".len(),
+                match stream_end(data, i) {
+                    Some(end) => i = end,
                     None => return,
+                }
+            }
+            // A name may look like a number: `/841.92`.
+            b'/' => {
+                i += 1;
+                while i < data.len() && !is_delimiter(data[i]) {
+                    i += 1;
                 }
             }
             b'0'..=b'9' | b'+' | b'-' | b'.' if is_boundary(data, i) => {
@@ -803,6 +841,31 @@ fn scan_reals_positions(data: &[u8], skip_streams: bool, on_real: &mut dyn FnMut
             }
             _ => i += 1,
         }
+    }
+}
+
+/// The end of the stream payload at or after `from`: past the `endstream`
+/// that an `endobj` follows, since the payload may hold the word itself. The
+/// first `endstream` when none is.
+fn stream_end(data: &[u8], from: usize) -> Option<usize> {
+    let word = b"endstream";
+    let first = find_sub(data, word, from)? + word.len();
+    let mut end = first;
+    loop {
+        let rest = &data[end..];
+        let gap = rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        if rest[gap..].starts_with(b"endobj") {
+            return Some(end);
+        }
+        // Do not run into the next object looking for a tidier end.
+        let Some(next) = find_sub(data, word, end) else {
+            return Some(first);
+        };
+        let next = next + word.len();
+        if find_sub(&data[end..next], b"endobj", 0).is_some() {
+            return Some(first);
+        }
+        end = next;
     }
 }
 
@@ -825,6 +888,20 @@ fn is_delimiter(byte: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_word_endstream_in_a_payload_does_not_end_the_stream() {
+        let mut seen = Vec::new();
+        let data = b"1 0 obj<</Length 9>>stream\n(endstream) 1.5\nendstream endobj 2 0 obj[/2.5 3.5]endobj";
+        scan_reals(data, true, &mut |t| {
+            if t.contains(&b'.') {
+                seen.push(t.to_vec());
+            }
+        });
+        assert_eq!(seen, [b"3.5".to_vec()]);
+        // Without any `endobj` the first one has to do.
+        assert_eq!(stream_end(b"stream x endstream 1 endstream", 0), Some(18));
+    }
 
     #[test]
     fn collapse_scan_flags_only_literals_that_merely_round_to_a_target() {
@@ -1145,7 +1222,7 @@ mod tests {
         assert!(!literals.is_empty(), "the literal is captured");
         assert_eq!(literals.replacement(b"1"), None);
         assert_eq!(
-            restore(b"<</Length 1/Count 1>>".to_vec(), &literals),
+            restore(b"<</Length 1/Count 1>>".to_vec(), &literals).unwrap(),
             b"<</Length 1/Count 1>>".to_vec()
         );
     }
@@ -1173,6 +1250,6 @@ mod tests {
         assert!(literals.is_empty());
 
         let out = crate::optimize(&undrifted);
-        assert_eq!(restore(out.clone(), &literals), out);
+        assert_eq!(restore(out.clone(), &literals), Some(out));
     }
 }

@@ -13,6 +13,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operation at a time instead of being held as parsed objects. A crafted
   36 KB file that took 2.2 GB now takes 160 MB; output is unchanged. The
   number of tokens object streams may hold now scales with the file size.
+- **Files whose cross-reference data had to be rebuilt are returned
+  unchanged.** Rebuilding cannot tell which copy of an object is current.
+
+### Fixed
+
+- **An edit saved into a damaged PDF could be undone.** When the
+  cross-reference data was unusable, or an updated object could not be read,
+  the output could show the version from before the edit.
+- **More pages that could come out looking different** under default options:
+  - An image also drawn by a Type 3 glyph, soft-mask group or annotation that
+    has no `/Resources` of its own was sized without that use. So was an
+    image used both as a soft mask and as a picture.
+  - A soft mask with other dimensions than its image but as many pixels was
+    scrambled.
+  - A JPEG holding palette indices was resampled as if they were colours.
+  - An object that is only a reference to another one could vanish in some
+    readers. Such files are returned unchanged.
+  - Large coordinates (`-4500000.25`) were rounded to a whole number. They
+    keep their exact text, as smaller ones already did, and numbers past the
+    32-bit range no longer come out as `inf`.
+- **`--collapse-gray-images` skips images whose soft mask has a `/Matte`**,
+  a colour the conversion made wrong.
+- **`--flatten-forms` keeps the form when a field's value is not visible**: a
+  text field showing only its background, or a button not showing the state
+  its value names. Flattening used to delete the value.
+- **JPEG and JPEG 2000 images can no longer exhaust memory through their
+  headers.** Files of 5 to 12 KB could hide a JPEG's true cost behind a stray
+  byte, a partial scan or a soft mask, or make the JPEG 2000 decoder
+  (`--allow-lossy` only) ask for hundreds of gigabytes.
 
 ## [0.4.5] - 2026-12-26
 

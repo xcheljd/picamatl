@@ -197,6 +197,9 @@ pub(crate) fn decode_cmyk_jpeg_scaled(
 ) -> Option<CmykImage> {
     use mozjpeg::ColorSpace;
 
+    if !crate::limits::jpeg_affordable(data) {
+        return None;
+    }
     let mut dec = mozjpeg::Decompress::new_mem(data).ok()?;
     let (full_w, full_h) = (dec.width(), dec.height());
     if full_w == 0 || full_h == 0 {

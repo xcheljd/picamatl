@@ -36,7 +36,9 @@ that backs that claim:
    is then read one operation at a time; walks that
    revisit a stream are bounded by the bytes they process; and a JPEG is
    priced by its scans and coefficient storage as well as its raster
-   (`src/limits.rs`).
+   (`src/limits.rs`). A JPEG whose header cannot be read is not decoded.
+   JPEG 2000 is priced by its components, tiles, precincts and code blocks
+   too (`src/jpx.rs`).
 
 3. **No network.** `optimize` performs zero I/O beyond the caller's bytes.
    The dependency tree contains no network crates.

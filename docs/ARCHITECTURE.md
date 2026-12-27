@@ -58,7 +58,10 @@ object streams are counted in tokens (`limits::objstm_token_limit`) and lopdf
 gets a per-stream cap. After loading, the input comes back unchanged when a
 page's `/Contents` did not load, or when anything reachable from the trailer
 refers to an object the cross-reference data lists as in use but lopdf
-skipped (`lost_objects`): a rewrite would lose it for good.
+skipped (`lost_objects`): a rewrite would lose it for good. `src/intake.rs`
+holds the doubts about a load that succeeded: cross-reference data rebuilt by
+scanning, an unreadable update whose old copy an object stream supplied, an
+object that is only a reference, and numbers an `f32` cannot write back.
 
 **Phase A — coalescing (pre-plan):**
 - Legacy-filter transcode (`src/legacy.rs`) — always on: streams stored with
@@ -95,7 +98,7 @@ skipped (`lost_objects`): a rewrite would lose it for good.
   embedded font programs that differ only in serialization.
 - Form flattening (opt-in) — `forms::apply_flatten`, runs BEFORE all other
   planners so moved appearance streams get minified/re-deflated. A `None` plan
-  is a decline (16 documented rules in `docs/FORMS-PLAN.md`).
+  is a decline (17 documented rules in `docs/FORMS-PLAN.md`).
 - `minify_content_streams` — always on, not gated by any flag: rewrites sloppy
   number literals and merges a page's multiple content streams into one.
 
@@ -108,6 +111,7 @@ skipped (`lost_objects`): a rewrite would lose it for good.
   goes unseen blurs it. The map therefore lists only images whose every use
   was measured. Anything not measured blocks the images it can reach:
   annotation appearances, tiling patterns, Type 3 glyphs, soft-mask groups,
+  soft masks that are also images,
   forms no page content draws, and any stream that cannot be read in full.
 - Font subsets: plan per embedded font program, grouping every font
   dictionary and descriptor that shares it (read-only). Type0/CIDFontType2
@@ -316,6 +320,8 @@ Line counts are `wc -l` at `4e85845` and include each module's unit tests.
 | `src/main.rs` | ~0.7K | CLI (every flag maps 1:1 to an `OptimizeOptions` builder method) and the atomic `--force` write |
 | `src/ccitt.rs` | ~0.6K | Strict CCITT G4 (T.6) decoder with `/EncodedByteAlign` support: own 2D line coding and bit positioning over the `fax` code tables (plus a fuzzing/test-only byte-aligned encoder) |
 | `src/placements.rs` | ~0.4K | How large every image is drawn, or that it cannot be known (added after `4e85845`) |
+| `src/intake.rs` | ~0.1K | Doubts about a document that did load (added after 0.4.5) |
+| `src/jpx.rs` | ~0.3K | Prices a JPEG 2000 payload before the decoder allocates by its headers (added after 0.4.5) |
 | `src/limits.rs` | ~0.2K | Budgets a byte cap does not cover: tokens before parsing, bytes per walk, JPEG scans and coefficients (added after `4e85845`) |
 | `src/lzw.rs` | ~0.4K | Strict, capped `/LZWDecode` decoder (EarlyChange 0/1) |
 | `src/deflate.rs` | ~0.2K | Deflate/inflate backends, the capped inflate, PNG row-filter codec |

@@ -108,6 +108,7 @@ document is optimized exactly as it would have been without the flag:
 | D14 | a page to burn into whose `/Resources` or `/Resources /XObject` does not resolve to a dictionary | the burn names would have nowhere to bind, and a `Do` on an undefined name is skipped *silently* — the one way a value could disappear without the document declining |
 | D15 | a widget to burn whose appearance stream has no `/Resources` and whose operators name one (`Tf`, `Do`, `gs`, `sh`, `BDC`, a non-device `cs`/`CS`, a pattern `scn`) | it was resolving those names against `/AcroForm /DR`, which this pass deletes. Same silent-`Do` failure mode as D14 |
 | D16 | a widget to burn that paints something and is not printed (`/F` without Print), does not zoom (NoZoom), or does not turn with a rotated page (NoRotate) | page content always prints, zooms and turns |
+| D17 | a valued field whose burned appearance does not show the value: a text or choice field that shows no text, a button whose `/AS` is not the state `/V` names | removing the field would lose the value |
 
 Degenerate is not "small": a zero-width or zero-height `/Rect` or transformed
 `/BBox` is what D12 rejects.

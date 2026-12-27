@@ -68,8 +68,10 @@ mod encrypt;
 mod fonts;
 mod forms;
 mod formslim;
+mod intake;
 mod jbig2;
 mod jpeghuff;
+mod jpx;
 mod legacy;
 mod limits;
 mod lzw;
@@ -1172,31 +1174,52 @@ fn eligible_smask(doc: &Document, smask: &Object, usage: SmaskUse) -> Option<Obj
     // alignment. This is reachable in practice: dedup merges byte-identical
     // masks (e.g. three copies of the same 620-byte thumbnail mask on one
     // NASA page) BEFORE planning runs, so several images legitimately share
-    // one mask id here. Count DIRECT references to this mask id; any second
-    // consumer disqualifies the pair entirely. (Indirect-reference chains are
-    // not counted, but `eligible_smask` only accepts direct references
-    // anyway.) A REQUANT never modifies the mask stream, so sharing is
+    // one mask id here. ANY second reference disqualifies the pair: the other
+    // one may draw the mask as an image of its own, at any size.
+    // A REQUANT never modifies the mask stream, so sharing is
     // harmless there — Phase 6 P-M1 measured 16 masked-JPEG payloads
     // (1,163,221 B) on the reference corpus that the guard needlessly blocked
     // from requantization.
     if matches!(usage, SmaskUse::Resize) {
-        let refcount = doc
+        let refcount: usize = doc
             .objects
             .values()
-            .filter(|obj| {
-                let raw = match obj {
-                    Object::Stream(s) => s.dict.get(b"SMask"),
-                    Object::Dictionary(d) => d.get(b"SMask"),
-                    _ => return false,
-                };
-                matches!(raw, Ok(Object::Reference(id2)) if *id2 == mask_id)
-            })
-            .count();
+            .map(|obj| count_references_to(obj, mask_id))
+            .sum();
         if refcount > 1 {
             return None;
         }
     }
     Some(mask_id)
+}
+
+fn count_references_to(obj: &Object, id: ObjectId) -> usize {
+    match obj {
+        Object::Reference(r) => usize::from(*r == id),
+        Object::Array(items) => items.iter().map(|o| count_references_to(o, id)).sum(),
+        Object::Dictionary(d) => d.iter().map(|(_, o)| count_references_to(o, id)).sum(),
+        Object::Stream(s) => s.dict.iter().map(|(_, o)| count_references_to(o, id)).sum(),
+        _ => 0,
+    }
+}
+
+/// Whether an image dictionary declares exactly these pixel dimensions.
+fn has_dimensions(doc: &Document, dict: &lopdf::Dictionary, px_w: u32, px_h: u32) -> bool {
+    let side = |key: &[u8]| {
+        let value = dict.get(key).map(|v| resolve(doc, v));
+        value.and_then(Object::as_i64).ok()
+    };
+    side(b"Width") == Some(i64::from(px_w)) && side(b"Height") == Some(i64::from(px_h))
+}
+
+/// Whether the samples are palette indices. Blending or requantizing those
+/// picks unrelated colours, so a lossy codec's image of them is left alone.
+fn is_indexed(doc: &Document, dict: &lopdf::Dictionary) -> bool {
+    let family = match dict.get(b"ColorSpace").map(|cs| resolve(doc, cs)) {
+        Ok(Object::Array(items)) => items.first().map(|f| resolve(doc, f)),
+        _ => None,
+    };
+    matches!(family, Some(Object::Name(n)) if n == b"Indexed" || n == b"I")
 }
 
 /// Whether `/DecodeParms` carries a `/ColorTransform` that changes how the
@@ -1220,21 +1243,36 @@ fn overrides_color_transform(doc: &Document, dict: &lopdf::Dictionary) -> bool {
     })
 }
 
-/// Peak memory planning one image can need, from its dictionary alone: the
-/// decoded raster, its float working copy and the re-encoded candidates.
+/// Peak memory planning one image can need, its soft mask included: the
+/// decoded raster, its float working copy, the re-encoded candidates, and
+/// what the JPEG decoder buffers. A JPEG is decoded at the size its own
+/// header gives, so the larger of the two claims counts.
 fn plan_memory_estimate(doc: &Document, id: ObjectId) -> usize {
+    let one = |s: &lopdf::Stream| {
+        let side = |key: &[u8]| {
+            let v = s.dict.get(key).map(|v| resolve(doc, v));
+            v.and_then(Object::as_i64).unwrap_or(0).clamp(0, 1 << 20) as usize
+        };
+        let mut pixels = side(b"Width").saturating_mul(side(b"Height"));
+        let mut buffered = 0;
+        let filter = s.dict.get(b"Filter").map(|f| classify_filter(doc, f));
+        if matches!(filter, Ok(FilterClass::DctOnly)) {
+            if let Some(cost) = limits::jpeg_cost(&s.content) {
+                pixels = pixels.max(cost.pixels as usize);
+                buffered = cost.buffered as usize;
+            }
+        }
+        pixels
+            .saturating_mul(12)
+            .min(4 * MAX_FLATE_PIXEL_BYTES as usize)
+            .saturating_add(buffered)
+            .saturating_add(s.content.len())
+    };
     let Ok(Object::Stream(s)) = doc.get_object(id) else {
         return 0;
     };
-    let side = |key: &[u8]| {
-        let v = s.dict.get(key).map(|v| resolve(doc, v));
-        v.and_then(Object::as_i64).unwrap_or(0).clamp(0, 1 << 20) as usize
-    };
-    let pixels = side(b"Width").saturating_mul(side(b"Height"));
-    pixels
-        .saturating_mul(12)
-        .min(4 * MAX_FLATE_PIXEL_BYTES as usize)
-        .saturating_add(s.content.len())
+    let mask = s.dict.get(b"SMask").map(|m| resolve(doc, m));
+    one(s).saturating_add(mask.and_then(Object::as_stream).map_or(0, one))
 }
 
 /// Memory budget for images planned at the same time. As with
@@ -1332,7 +1370,10 @@ fn plan_replacement(
     // pipeline already handles (`build_pdf_gray_in_rgb`), and widening the
     // check would change behaviour on files that were never broken.
     if matches!(class, FilterClass::DctOnly) {
-        if !limits::jpeg_affordable(&stream.content) || overrides_color_transform(doc, dict) {
+        if !limits::jpeg_affordable(&stream.content)
+            || overrides_color_transform(doc, dict)
+            || is_indexed(doc, dict)
+        {
             return None;
         }
         let declared = colorspace_component_count(doc, dict);
@@ -1694,6 +1735,9 @@ const DECODE_BACK_MAX_MAD: f64 = 96.0;
 /// refuses and `jpeg-decoder` accepts would allocate gigabytes — an OOM abort,
 /// which is a process kill that `catch_unwind` cannot contain.
 fn decode_jpeg(data: &[u8], target_w: u32, target_h: u32) -> Option<(DynamicImage, bool)> {
+    if !limits::jpeg_affordable(data) {
+        return None;
+    }
     if let Some(decoded) = decode_jpeg_scaled(data, target_w, target_h) {
         return Some(decoded);
     }
@@ -2016,7 +2060,9 @@ fn plan_mask_resample(
             decoded
         }
         FilterClass::FlateOnly => {
-            if flate_channels(doc, dict)? != 1 {
+            // The rows below are read at the base's geometry; a mask of
+            // another shape can hold just as many samples.
+            if flate_channels(doc, dict)? != 1 || !has_dimensions(doc, dict, px_w, px_h) {
                 return None;
             }
             let encoding = flate_encoding(dict, 1, px_w)?;
@@ -2434,6 +2480,9 @@ fn plan_indexed_smask_pair_downsample(
     // The mask is read at the base's geometry, as `plan_mask_resample` reads
     // it; a mask that cannot be read that way leaves the pair untouched.
     let mask_stream = doc.get_object(mask_id).ok()?.as_stream().ok()?;
+    if !has_dimensions(doc, &mask_stream.dict, px_w, px_h) {
+        return None;
+    }
     let mask_px = inflate_image_samples(mask_stream, 1, px_w, px_h)?;
     if mask_carries_flat_ink(indexed.expanded.as_bytes(), channels, &mask_px, px_w, px_h) {
         return None;
@@ -2733,6 +2782,15 @@ fn plan_gray_collapses(doc: &Document) -> Vec<GrayCollapse> {
             // A color-key /Mask is a range over the CURRENT color space's
             // components — collapsing under one would change what it masks.
             if dict.get(b"Mask").is_ok() {
+                return None;
+            }
+            // A soft mask's /Matte is a colour in the image's own space.
+            let matte = dict
+                .get(b"SMask")
+                .ok()
+                .and_then(|m| resolve(doc, m).as_stream().ok())
+                .is_some_and(|m| m.dict.has(b"Matte"));
+            if matte {
                 return None;
             }
             // Plain /DeviceRGB only: ICCBased color carries a profile that a
@@ -3224,6 +3282,9 @@ fn plan_jpx_conversions(doc: &Document, options: OptimizeOptions) -> Vec<JpxConv
             .iter()
             .any(|k| !matches!(stream.dict.get(k), Err(_) | Ok(Object::Null)))
         {
+            continue;
+        }
+        if !jpx::affordable(&stream.content) {
             continue;
         }
         let Ok(jpx) = JpxImage::new(&stream.content, &DecodeSettings::default()) else {
@@ -4323,7 +4384,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         }
     }
 
-    if lost_objects(&doc) {
+    if lost_objects(&doc) || intake::doubtful(&doc, input) {
         return Ok((None, signatures));
     }
 

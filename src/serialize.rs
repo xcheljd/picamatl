@@ -63,7 +63,9 @@ pub(crate) fn save_document(
     // Put back every real literal lopdf's f32 object model rounded off, while
     // the cross-reference section this shifts is still uncompressed. A no-op
     // unless the input actually carried a literal f32 cannot hold.
-    let out = reals::restore(out, literals);
+    let out = reals::restore(out, literals).ok_or(lopdf::Error::Unimplemented(
+        "a coordinate f32 rounds visibly could not be restored",
+    ))?;
     // The zopfli backend can re-deflate the ObjStm the writer just emitted
     // (lopdf deflates it internally at zlib level 9, out of reach of the
     // final re-deflate pass). Must run BEFORE the xref compression below:

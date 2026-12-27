@@ -120,6 +120,8 @@ fn image_drawn_only_small_is_still_downsampled() {
         if let Object::Stream(s) = obj {
             if s.dict.has(b"PatternType") {
                 s.dict.remove(b"Resources");
+                s.dict.remove(b"Filter");
+                s.set_content(Vec::new());
             }
         }
     }
@@ -127,6 +129,52 @@ fn image_drawn_only_small_is_still_downsampled() {
     doc.save_to(&mut input).unwrap();
     let out = optimize_with_options(&input, OptimizeOptions::default());
     assert!(image_widths(&out) < image_widths(&input));
+}
+
+/// A Type 3 glyph, soft-mask group or appearance without `/Resources` uses
+/// the page's names, so the image may be drawn there at any size.
+#[test]
+fn image_drawn_by_content_without_resources_keeps_its_pixels() {
+    for name in ["type3_nores", "smaskgroup_nores", "annot_nores"] {
+        let out = same_pixels(name, OptimizeOptions::default());
+        assert_eq!(image_widths(&out), image_widths(&fixture(name)), "{name}");
+    }
+}
+
+/// One stream used as a soft mask and as an image of its own, before and
+/// after two identical ones are merged.
+#[test]
+fn mask_that_is_also_drawn_keeps_its_pixels() {
+    for name in ["smask_also_drawn", "dedup_mask_twin"] {
+        let out = same_pixels(name, OptimizeOptions::default());
+        assert!(
+            image_widths(&out).ends_with(&image_widths(&fixture(name))[1..=1]),
+            "{name}"
+        );
+    }
+}
+
+/// A 200 x 800 mask on a 400 x 400 image holds just as many samples.
+#[test]
+fn mask_of_another_shape_is_not_read_at_the_images_size() {
+    same_pixels("mask_dims", OptimizeOptions::default());
+}
+
+/// JPEG samples that are palette indices cannot be blended or requantized.
+#[test]
+fn jpeg_of_palette_indices_is_left_alone() {
+    for name in ["idx_dct_down", "idx_dct_requant"] {
+        same_pixels(name, OptimizeOptions::default());
+    }
+}
+
+/// `/Matte` is a colour in the image's own space.
+#[test]
+fn image_with_a_matte_is_not_collapsed_to_gray() {
+    let options = OptimizeOptions::default()
+        .with_target_dpi(0.0)
+        .with_collapse_gray_images(true);
+    same_pixels("collapse_matte", options);
 }
 
 // -- objects that only look identical --------------------------------------
@@ -191,6 +239,55 @@ fn file_with_an_object_that_does_not_load_is_returned_unchanged() {
     );
 }
 
+/// Loads that may hold another revision than the one viewers show: rebuilt
+/// cross-reference data, and an unreadable update of an object whose old copy
+/// sits in an object stream. Also an object that is just a reference, and a
+/// number past the `f32` range.
+#[test]
+fn doubtful_loads_are_returned_unchanged() {
+    let unpacked = OptimizeOptions::default().with_pack_object_streams(false);
+    for name in [
+        "rebuild_ostm_update_badsx",
+        "trunc_update_no_eof",
+        "trig_bigint",
+        "trig_paren101",
+        "alias_ref",
+        "inf_box_nopack",
+    ] {
+        let input = fixture(name);
+        for options in [OptimizeOptions::default(), unpacked] {
+            assert!(optimize_with_options(&input, options) == input, "{name}");
+        }
+    }
+}
+
+/// The control for the above: the same update, undamaged.
+#[test]
+fn incrementally_updated_file_is_still_optimized() {
+    let name = "rebuild_ostm_update_intact";
+    assert_ne!(same_pixels(name, OptimizeOptions::default()), fixture(name));
+}
+
+fn holds(pdf: &[u8], needle: &[u8]) -> bool {
+    pdf.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Real numbers keep their exact text: one an `f32` rounds to a whole
+/// number, and one next to bytes that once stopped the search.
+#[test]
+fn exact_numbers_survive() {
+    let options = OptimizeOptions::default().with_pack_object_streams(false);
+    for (name, literal) in [
+        ("mat_utm", &b"-4500000.25"[..]),
+        ("restore_endstream", b"841.91998"),
+        ("restore_name", b"841.91998"),
+    ] {
+        let out = same_pixels(name, options);
+        assert_ne!(out, fixture(name), "{name}: must be rewritten");
+        assert!(holds(&out, literal), "{name}");
+    }
+}
+
 /// `/Fm1` has no `/Resources`, so its `/Fm0` is the page's, which the page
 /// itself only paints invisibly.
 #[test]
@@ -217,6 +314,28 @@ fn widgets(pdf: &[u8]) -> usize {
         .count()
 }
 
+/// A value nothing on the page shows would be lost: an empty text
+/// appearance, only a background, and buttons not painting the state `/V`
+/// names. The two controls do show theirs.
+#[test]
+fn field_whose_value_is_not_shown_is_not_flattened() {
+    let options = OptimizeOptions::default()
+        .with_target_dpi(0.0)
+        .with_flatten_forms(true);
+    for name in [
+        "flat_empty_tx",
+        "flat_bg_only",
+        "flat_cb_mismatch",
+        "flat_radio_missing_on",
+    ] {
+        let out = same_pixels(name, options);
+        assert_eq!(widgets(&out), widgets(&fixture(name)), "{name}");
+    }
+    for name in ["flat_control", "flat_radio_ok"] {
+        assert_eq!(widgets(&same_pixels(name, options)), 0, "{name}");
+    }
+}
+
 /// Page content always prints and always turns with the page; these two
 /// widgets do not. Resampling is off so that only flattening can matter.
 #[test]
@@ -232,11 +351,11 @@ fn widgets_page_content_cannot_express_are_not_flattened() {
 
 // -- small files that ask for too much -------------------------------------
 
-/// Run the real binary on `pdf` with 4 GiB of address space, require the
-/// input back, and return the peak resident memory in MiB. In-process, an
-/// out-of-memory abort would take the test runner down with it.
+/// Run the real binary on `pdf` with 4 GiB of address space and return the
+/// peak resident memory in MiB with the output. In-process, an out-of-memory
+/// abort would take the test runner down with it.
 #[cfg(target_os = "linux")]
-fn returned_unchanged_within_limits(name: &str, pdf: &[u8]) -> u64 {
+fn run_within_limits(name: &str, pdf: &[u8], flags: &str) -> (u64, Vec<u8>) {
     let dir = std::env::temp_dir().join(format!("picamatl-limit-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (input, output) = (dir.join("in.pdf"), dir.join("out.pdf"));
@@ -244,7 +363,9 @@ fn returned_unchanged_within_limits(name: &str, pdf: &[u8]) -> u64 {
     let started = Instant::now();
     let mut child = Command::new("sh")
         .arg("-c")
-        .arg("ulimit -v 4194304 && exec \"$0\" -o \"$2\" \"$1\"")
+        .arg(format!(
+            "ulimit -v 4194304 && exec \"$0\" {flags} -o \"$2\" \"$1\""
+        ))
         .arg(env!("CARGO_BIN_EXE_picamatl"))
         .arg(&input)
         .arg(&output)
@@ -270,9 +391,17 @@ fn returned_unchanged_within_limits(name: &str, pdf: &[u8]) -> u64 {
         std::thread::sleep(Duration::from_millis(5));
     };
     assert!(status.success(), "{name}: {status:?}");
-    assert!(std::fs::read(&output).unwrap() == pdf, "{name}: rewritten");
+    let out = std::fs::read(&output).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    peak_kib / 1024
+    (peak_kib / 1024, out)
+}
+
+/// [`run_within_limits`], requiring the input back.
+#[cfg(target_os = "linux")]
+fn returned_unchanged_within_limits(name: &str, pdf: &[u8]) -> u64 {
+    let (peak, out) = run_within_limits(name, pdf, "");
+    assert!(out == pdf, "{name}: rewritten");
+    peak
 }
 
 #[cfg(target_os = "linux")]
@@ -374,4 +503,52 @@ fn progressive_jpeg_is_priced_by_its_coefficients() {
         let peak = returned_unchanged_within_limits(name, &fixture(name));
         assert!(peak < 500, "{name}: {peak} MiB for under 1 KB of input");
     }
+}
+
+/// JPEG 2000 files of 5 to 12 KB that ask the decoder for up to hundreds of
+/// gigabytes through palettes, channel mappings, tiles, precincts and blocks.
+#[cfg(target_os = "linux")]
+#[test]
+fn jpeg2000_is_priced_by_everything_it_allocates() {
+    for name in [
+        "x_palette_20comps",
+        "x_cmap_clone",
+        "x_tiles_1x1_16k",
+        "x_precinct_1x1_16k",
+        "x_cb4_16k",
+    ] {
+        let (peak, _) = run_within_limits(name, &fixture(name), "--allow-lossy");
+        assert!(peak < 600, "{name}: peak {peak} MiB");
+    }
+}
+
+/// JPEGs that hid their cost: a stray byte before the frame header, and one
+/// scan holding one of three components.
+#[cfg(target_os = "linux")]
+#[test]
+fn jpeg_that_hides_its_cost_is_not_decoded() {
+    for name in ["j_junk_before_sof", "j_one_noninterleaved_scan"] {
+        let (peak, _) = run_within_limits(name, &fixture(name), "");
+        assert!(peak < 600, "{name}: peak {peak} MiB");
+    }
+}
+
+/// Six progressive JPEGs far larger than their dictionaries say are not
+/// decoded at the same time. At 15000 x 15000 each one alone needs 430 MiB.
+#[cfg(target_os = "linux")]
+#[test]
+fn parallel_jpegs_are_budgeted_by_their_own_headers() {
+    let mut pdf = fixture("j_parallel6");
+    let (coded, smaller) = (23000u16.to_be_bytes(), 15000u16.to_be_bytes());
+    let mut frames = 0;
+    for at in 0..pdf.len() - 9 {
+        if pdf[at..at + 2] == [0xFF, 0xC2] && pdf[at + 5..at + 7] == coded {
+            pdf[at + 5..at + 7].copy_from_slice(&smaller);
+            pdf[at + 7..at + 9].copy_from_slice(&smaller);
+            frames += 1;
+        }
+    }
+    assert_eq!(frames, 6);
+    let (peak, _) = run_within_limits("parallel", &pdf, "");
+    assert!((300..1600).contains(&peak), "peak {peak} MiB");
 }

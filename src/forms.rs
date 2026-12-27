@@ -120,7 +120,7 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
     }
 
     let mut pages = Vec::new();
-    // Widgets that end up painting their appearance into a page, and the
+    // Widgets whose painted appearance shows their field's value, and the
     // single-widget "fields" a page shows that `/Fields` never mentioned.
     let mut burned: HashSet<ObjectId> = HashSet::new();
     let mut orphan_valued: Vec<ObjectId> = Vec::new();
@@ -227,7 +227,13 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
                     matrix,
                 });
                 next_name += 1;
-                burned.insert(annot_id);
+                let value = scan
+                    .widget_values
+                    .get(&annot_id)
+                    .or_else(|| own_or_inherited_value(doc, annot));
+                if shows_value(doc, annot, ap_id, value) {
+                    burned.insert(annot_id);
+                }
             }
             // else: P2 — nothing drawn. Whether that is allowed is the
             // valued-field check below.
@@ -310,6 +316,8 @@ struct FieldScan {
     /// Every widget the field tree reaches, so a widget a page shows but
     /// `/Fields` never mentions can be recognized and handled on its own.
     known_widgets: HashSet<ObjectId>,
+    /// The value each of those widgets is there to show.
+    widget_values: HashMap<ObjectId, Object>,
     /// Partial field name (any trailing `[n]` stripped) -> effective values.
     /// The XFA `datasets` mirror check reads this.
     values_by_name: HashMap<Vec<u8>, Vec<Option<Object>>>,
@@ -399,6 +407,9 @@ fn walk_field(
         scan.known_widgets.insert(id);
         if let Some(owner) = owner {
             scan.valued_fields.entry(owner).or_default().push(id);
+            if let Some(value) = value {
+                scan.widget_values.insert(id, value.clone());
+            }
         }
     }
 
@@ -695,6 +706,38 @@ fn draws_ink(doc: &Document, ap_id: ObjectId) -> bool {
         return true;
     };
     Content::decode_iter(&content).next().is_some()
+}
+
+/// Whether painting this appearance leaves `value` readable on the page: a
+/// button must be painting the state the value names, and a text or choice
+/// field must show text (or draw something that may hold it), not just its
+/// background.
+fn shows_value(
+    doc: &Document,
+    annot: &Dictionary,
+    ap_id: ObjectId,
+    value: Option<&Object>,
+) -> bool {
+    match value {
+        Some(Object::Name(state)) => matches!(
+            annot.get(b"AS").map(|s| resolve(doc, s)),
+            Ok(Object::Name(shown)) if shown == state
+        ),
+        Some(Object::String(..) | Object::Array(_)) => {
+            let content = doc
+                .get_object(ap_id)
+                .and_then(Object::as_stream)
+                .and_then(|s| s.decompressed_content());
+            content.is_ok_and(|content| {
+                Content::decode_iter(&content)
+                    .map_while(Result::ok)
+                    .any(|op| {
+                        matches!(op.operator.as_str(), "Tj" | "TJ" | "'" | "\"" | "Do" | "BI")
+                    })
+            })
+        }
+        _ => true,
+    }
 }
 
 /// Whether an appearance stream can be drawn once `/AcroForm /DR` is gone.
