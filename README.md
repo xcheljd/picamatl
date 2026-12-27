@@ -202,6 +202,10 @@ for signature in &report.signatures {
 }
 ```
 
+**Running it in a service?** [`docs/EMBEDDING.md`](docs/EMBEDDING.md) covers
+memory, threads, async servers, time limits, and what the fail-safe cannot
+catch.
+
 Beyond downsampling, picamatl also merges byte-identical duplicate objects and
 image streams (a logo re-embedded once per page is stored — and re-encoded —
 once), re-deflates every FlateDecode stream at zlib level 9, packs objects into

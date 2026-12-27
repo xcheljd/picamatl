@@ -55,6 +55,10 @@
 //!   - Images already at/below the target DPI are left untouched (no upscaling).
 //!   - A re-encode that isn't smaller is discarded.
 //!   - Any failure (parse, decode, save) falls back to the original bytes.
+//!
+//! Calling this from a server, or on files you do not control? The
+//! [embedding guide](https://github.com/xcheljd/picamatl/blob/main/docs/EMBEDDING.md)
+//! covers memory, threads, time limits and what the fail-safe cannot catch.
 
 mod bitonal;
 mod ccitt;
@@ -80,6 +84,11 @@ mod serialize;
 mod signatures;
 mod truetype;
 mod type1;
+
+/// Compiles and runs the examples in the embedding guide.
+#[cfg(doctest)]
+#[doc = include_str!("../docs/EMBEDDING.md")]
+mod embedding_guide {}
 
 /// Thin wrappers over internals, for the fuzz harness only.
 #[cfg(feature = "fuzzing")]

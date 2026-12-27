@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An embedding guide** (`docs/EMBEDDING.md`, with `examples/embed.rs`):
+  memory, threads, async servers, time limits, and what the fail-safe cannot
+  catch.
+
+### Changed
+
+- The README and the API documentation no longer call the defaults lossless:
+  they may resample over-resolved images and re-encode JPEGs. The behaviour
+  has not changed.
+
 ## [0.4.8] - 2026-12-27
 
 ### Changed

@@ -34,21 +34,20 @@ Feature roadmap. Last revised: 2026-12-27.
 - v0.4.6 to v0.4.8 — three rounds of audit fixes: memory and time limits for
   crafted files, edited and damaged files, signatures, XFA forms and partly
   encrypted files. lopdf 0.48, which keeps numbers at double precision.
+- [Embedding guide](EMBEDDING.md): using picamatl in a service.
 - crates.io publication + cargo-dist release pipeline (5 platforms).
 - cargo-fuzz harness (`fuzz/`): whole-pipeline and parser-level targets, run
   locally.
 
 ## Next
 
-1. **Library guide**: "using picamatl in a Rust service" — error handling,
-   memory profile, threading posture, untrusted-input semantics.
-2. **macOS and Windows tests**: run the test suite there, not only the
+1. **macOS and Windows tests**: run the test suite there, not only the
    release builds.
-3. **JSON output** for scripting (`--json`, a machine-readable summary).
-4. **More damaged files optimized**: trust a rebuilt file that has one
+2. **JSON output** for scripting (`--json`, a machine-readable summary).
+3. **More damaged files optimized**: trust a rebuilt file that has one
    cross-reference stream and no sign of an earlier version.
-5. **Presets**: `--preset web/print/archive` mapping to curated flag sets.
-6. **Corpus growth**: broader third-party document classes in the benchmark
+4. **Presets**: `--preset web/print/archive` mapping to curated flag sets.
+5. **Corpus growth**: broader third-party document classes in the benchmark
    corpus.
 
 ## Considering
