@@ -241,8 +241,7 @@ fn file_with_an_object_that_does_not_load_is_returned_unchanged() {
 
 /// Loads that may hold another revision than the one viewers show: rebuilt
 /// cross-reference data, and an unreadable update of an object whose old copy
-/// sits in an object stream. Also an object that is just a reference, and a
-/// number past the `f32` range.
+/// sits in an object stream. Also an object that is just a reference.
 #[test]
 fn doubtful_loads_are_returned_unchanged() {
     let unpacked = OptimizeOptions::default().with_pack_object_streams(false);
@@ -252,7 +251,6 @@ fn doubtful_loads_are_returned_unchanged() {
         "trig_bigint",
         "trig_paren101",
         "alias_ref",
-        "inf_box_nopack",
     ] {
         let input = fixture(name);
         for options in [OptimizeOptions::default(), unpacked] {
@@ -272,13 +270,15 @@ fn holds(pdf: &[u8], needle: &[u8]) -> bool {
     pdf.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Real numbers keep their exact text: one an `f32` rounds to a whole
-/// number, and one next to bytes that once stopped the search.
+/// Real numbers keep the value a viewer parsing doubles reads, where an
+/// `f32` would round them.
 #[test]
 fn exact_numbers_survive() {
     let options = OptimizeOptions::default().with_pack_object_streams(false);
     for (name, literal) in [
         ("mat_utm", &b"-4500000.25"[..]),
+        // Past the range of an `f32`.
+        ("inf_box_nopack", b"400000000000000000000000000000000000000"),
         ("restore_endstream", b"841.91998"),
         ("restore_name", b"841.91998"),
     ] {
@@ -550,6 +550,15 @@ fn parallel_jpegs_are_budgeted_by_their_own_headers() {
     assert_eq!(frames, 6);
     let (peak, _) = run_within_limits("parallel", &pdf, "");
     assert!((300..1600).contains(&peak), "peak {peak} MiB");
+}
+
+/// 533 bytes: 2000 cross-reference entries name one object stream, which was
+/// parsed and kept once for each.
+#[cfg(target_os = "linux")]
+#[test]
+fn object_stream_named_by_many_entries_is_read_once() {
+    let (peak, _) = run_within_limits("offsets", &fixture("xref_one_offset"), "");
+    assert!(peak < 600, "peak {peak} MiB");
 }
 
 /// One large block named many times over: 200 times by one page, or once by

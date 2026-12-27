@@ -142,18 +142,13 @@ parser becomes the same graceful fallback as an ordinary error) and pinned by
 regression tests for the three failure shapes: panic, degenerate input, and
 parse error. Picamatl is safe to run on untrusted input in an automated pipeline.
 
-**Numbers keep the value they had in the input.** The PDF library picamatl
-builds on stores every real as an `f32`, which silently shortens any literal
-needing more than ~7 significant digits — `/MediaBox [0 0 595.91998
-841.91998]`, the A4 page box Chrome writes when it prints to PDF, would come
-back out as `595.92 841.92`. A viewer parses reals as doubles and grid-fits the whole page against
-its box, so that 2e-5 pt is enough to move text by a pixel. picamatl reads the
-input's own literals before the parse and splices them back into the saved
-file (`src/reals.rs`), for every real in the document rather than page boxes
-alone: 27 of 28 pages of the Chrome-printed Wikipedia article in the corpus
-(`wiki-pdf`) rendered differently before the fix (measured for 0.4.0), and 0
-of 28 do now (150 dpi, `--target-dpi 0`, 2026-11-17). Where the input spells one value two
-ways, picamatl leaves the number as-is rather than pick.
+**Numbers keep the value they had in the input.** A viewer parses reals as
+doubles and grid-fits the whole page against its box, so rounding
+`/MediaBox [0 0 595.91998 841.91998]`, the A4 page box Chrome writes when it
+prints to PDF, to `595.92 841.92` is enough to move text by a pixel. picamatl
+reads and writes every number at double precision: 0 of 28 pages of the
+Chrome-printed Wikipedia article in the corpus (`wiki-pdf`) render differently
+(150 dpi, `--target-dpi 0`), where 27 did before 0.4.0.
 
 **Digital signatures do not survive optimization — and picamatl tells you.**
 Every run re-serializes the whole document, so a `/ByteRange` digest — which
@@ -795,18 +790,18 @@ untouched and the output is always a valid PDF.
 
 ## Maintenance notes & constraints
 
-- **lopdf 0.47 with `default-features = false`**: keeps lopdf's datetime
+- **lopdf 0.48 with `default-features = false`**: keeps lopdf's datetime
   backends (`chrono`/`jiff`/`time`) and its `rayon` parsing out of the
   tree — picamatl never parses PDF datetimes (Info-dict date strings pass
   through as opaque bytes), so none of those features are needed. Re-checked
-  2026-11-17: no datetime crate in `cargo tree`. (Turning them off at the
+  2026-12-26: no datetime crate in `cargo tree`. (Turning them off at the
   0.42 → 0.44 bump left output byte-identical and the binary ~71 KB
   smaller.)
 - **Build-time requirements:** mozjpeg compiles libjpeg-turbo, which needs
   NASM and a C compiler at build time (CI uses `ilammy/setup-nasm`). There is
   no native *runtime* dependency.
 - **MSRV: 1.88.0**, enforced by a dedicated CI job. The floor is
-  dependency-driven: lopdf 0.47 and `image` 0.25.10 both declare
+  dependency-driven: lopdf 0.48 and `image` 0.25.10 both declare
   `rust-version = 1.88`.
 - mozjpeg's IJG license requires an attribution notice in documentation
   accompanying *binary* distributions. [`NOTICE`](NOTICE) carries it; it is

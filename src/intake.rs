@@ -6,9 +6,6 @@ use lopdf::{Document, LoadOptions, Object, ObjectStream};
 
 use crate::limits::MAX_LOAD_STREAM_BYTES;
 
-/// From here on an `f32` is off by up to 1/128 of a unit or more.
-const COARSE_REAL: f64 = 131_072.0;
-
 /// True when a rewrite of `doc`, loaded from `input`, could show something
 /// other than `input` does.
 pub(crate) fn doubtful(doc: &Document, input: &[u8]) -> bool {
@@ -19,24 +16,20 @@ pub(crate) fn doubtful(doc: &Document, input: &[u8]) -> bool {
     if doc.xref_recovery == Some(XrefRecovery::Reconstructed) {
         return true;
     }
-    let encrypted = doc.was_encrypted();
     doc.objects.values().any(|obj| {
         // An object that is only a reference: readers disagree on whether to
         // follow it.
-        matches!(obj, Object::Reference(_)) || has_unsafe_real(obj, encrypted)
+        matches!(obj, Object::Reference(_)) || has_infinite_real(obj)
     }) || stale_copy_loaded(doc, input)
 }
 
-/// A real number lopdf cannot write back: one past the `f32` range (it would
-/// print `inf`), or, in an encrypted file, one so large that the `f32` moves
-/// it visibly. `reals` restores those from the input's text, but it cannot
-/// read encrypted object streams.
-fn has_unsafe_real(obj: &Object, encrypted: bool) -> bool {
+/// A real past the `f64` range: it would be written as `inf`.
+fn has_infinite_real(obj: &Object) -> bool {
     match obj {
-        Object::Real(r) => !r.is_finite() || (encrypted && r.abs() >= COARSE_REAL),
-        Object::Array(items) => items.iter().any(|o| has_unsafe_real(o, encrypted)),
-        Object::Dictionary(d) => d.iter().any(|(_, o)| has_unsafe_real(o, encrypted)),
-        Object::Stream(s) => s.dict.iter().any(|(_, o)| has_unsafe_real(o, encrypted)),
+        Object::Real(r) => !r.is_finite(),
+        Object::Array(items) => items.iter().any(has_infinite_real),
+        Object::Dictionary(d) => d.iter().any(|(_, o)| has_infinite_real(o)),
+        Object::Stream(s) => s.dict.iter().any(|(_, o)| has_infinite_real(o)),
         _ => false,
     }
 }

@@ -76,7 +76,6 @@ mod legacy;
 mod limits;
 mod lzw;
 mod placements;
-mod reals;
 mod serialize;
 mod signatures;
 mod truetype;
@@ -2621,7 +2620,7 @@ const MAX_FLATE_PIXEL_BYTES: u64 = 256 * 1024 * 1024;
 /// verified on lopdf 0.42: its `decode_row` mis-computed the PNG Avg filter
 /// (`left + up/2` instead of `(left + up)/2` — silently wrong pixels with the
 /// right length; fixed in 0.45), it swallows corrupt-zlib errors and returns
-/// partial data as `Ok` (still so in 0.47), and `decompressed_content` has no
+/// partial data as `Ok` (still so in 0.48), and `decompressed_content` has no
 /// decompressed-size cap (`decompressed_content_with_limit` is a separate
 /// call). The predictor-VALUE gates exist because our own decoder handles
 /// only PNG predictors on a direct-dictionary `/DecodeParms`: TIFF Predictor 2
@@ -3723,7 +3722,7 @@ fn objects_equivalent(a: &Object, b: &Object) -> bool {
 }
 
 /// The numeric literals of a content stream, in order, as f64 — the precision
-/// a real viewer parses at. lopdf holds operands as f32, so its re-emit can
+/// a real viewer parses at. lopdf held operands as f32 until 0.48, so its re-emit could
 /// print a *shorter* decimal that maps to the same f32 but a different f64
 /// (e.g. `0.30000001` -> `0.3`), and that sub-1e-7 drift is enough to flip an
 /// antialiased pixel in a strict render-hash comparison. The minifier
@@ -3942,8 +3941,8 @@ fn replan_content(
     if !ops.complete() {
         return None;
     }
-    // lopdf re-emits numbers from its f32 operands, which can silently move
-    // the f64 value a viewer parses (see `content_number_values`). Splice the
+    // The value a viewer parses must not move (see `content_number_values`)
+    // and lopdf writes `0.5` where `.5` is shorter. Splice the
     // ORIGINAL literals back in, in their shortest decimal-exact form: the
     // token sequences correspond 1:1 because the operations are the same.
     let original_tokens = content_number_tokens(decoded)?;
@@ -4320,18 +4319,13 @@ type OptimizeOutcome = (Option<Vec<u8>>, Vec<SignatureInfo>);
 /// place that knows whether the rewrite was actually kept — decides whether
 /// anyone hears about it.
 fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcome, lopdf::Error> {
-    // Read the input's own real literals BEFORE lopdf parses them into f32s
-    // that cannot hold their digits. Empty for the overwhelming majority of
-    // documents, in which case the restoration pass at save time is a no-op
-    // and the output is byte-identical to what it would be without it. See
-    // src/reals.rs.
     #[cfg(test)]
     tests::panic_if_armed();
-    let Some(literals) = reals::capture(input) else {
-        // Object streams past the token budget: parsing them could exhaust
-        // memory, which nothing below could turn into a pass-through.
+    if !limits::object_streams_affordable(input) {
+        // Parsing them could exhaust memory, which nothing below could turn
+        // into a pass-through.
         return Ok((None, Vec::new()));
-    };
+    }
     let mut doc = Document::load_mem_with_options(
         input,
         lopdf::LoadOptions::with_max_decompressed_size(limits::MAX_LOAD_STREAM_BYTES),
@@ -4414,7 +4408,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // input, whether they may run at all: never on signed or PDF/A-claiming
     // documents, and the invisible-paint removal never where
     // a knockout group or an XObject-invoking Type 3 glyph exists.
-    let form_gate = formslim::Gate::decide(&doc, input, pdfa);
+    let form_gate = formslim::Gate::decide(&doc, pdfa);
 
     // Legacy-filter transcode (LZW / ASCII85 / ASCIIHex / RunLength chains →
     // one FlateDecode, src/legacy.rs), lossless. Non-image streams are
@@ -4907,7 +4901,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     strip_stale_xref_trailer_keys(&mut doc);
 
     let handler_floor = encryption.as_ref().map(|plan| plan.min_version);
-    let out = save_document(&mut doc, options, &literals, pdfa1, handler_floor)?;
+    let out = save_document(&mut doc, options, pdfa1, handler_floor)?;
     // Re-encryption loads the finished file twice; the working document is
     // done and must not sit in memory beside those copies.
     drop(doc);

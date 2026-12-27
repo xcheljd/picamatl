@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **lopdf 0.48**, which holds real numbers at double precision. picamatl's own
+  pass for putting rounded numbers back is gone, and with it the cases it had
+  to give up on. Large files with many objects need less memory (IRS 1040
+  instructions: 484 to 206 MB). A number written `.155` may come out as
+  `0.155`.
+
+### Fixed
+
+- **A file of a few hundred bytes could exhaust memory** by naming one object
+  stream in thousands of cross-reference entries.
+
 ## [0.4.6] - 2026-12-26
 
 ### Changed

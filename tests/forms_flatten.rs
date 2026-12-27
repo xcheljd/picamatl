@@ -94,7 +94,7 @@ fn appearance_with(
     let mut dict = dictionary! {
         "Type" => "XObject",
         "Subtype" => "Form",
-        "BBox" => vec![0.into(), 0.into(), Object::Real(w.into()), Object::Real(h.into())],
+        "BBox" => vec![0.into(), 0.into(), Object::Real(w), Object::Real(h)],
     };
     if let Some(font_id) = font_id {
         dict.set(

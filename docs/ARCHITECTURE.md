@@ -61,7 +61,7 @@ refers to an object the cross-reference data lists as in use but lopdf
 skipped (`lost_objects`): a rewrite would lose it for good. `src/intake.rs`
 holds the doubts about a load that succeeded: cross-reference data rebuilt by
 scanning, an unreadable update whose old copy an object stream supplied, an
-object that is only a reference, and numbers an `f32` cannot write back.
+object that is only a reference, and a number too large for a double.
 
 **Phase A — coalescing (pre-plan):**
 - Legacy-filter transcode (`src/legacy.rs`) — always on: streams stored with
@@ -233,9 +233,6 @@ document takes, in this order:
   Overridden for PDF/A-1 (below). Otherwise lopdf's plain writer, which
   keeps the input's xref form; a classic table's trailer also drops
   `/Type /XRef`, `/W`, `/Index`.
-- The real-literal restoration pass (`src/reals.rs`) splices the input's own
-  literals back into the saved file — f32-parsing otherwise loses precision on
-  e.g. `/MediaBox [0 0 595.91998 841.91998]`.
 - Under `--deflate-backend zopfli`, every `ObjStm` is re-deflated with
   zopfli.
 - Compressed xref stream (PNG-Up-predicted when strictly smaller), applied
@@ -308,7 +305,6 @@ Line counts are `wc -l` at `4e85845` and include each module's unit tests.
 | `src/forms.rs` | ~1.3K | Form flattening |
 | `src/formslim.rs` | ~1.3K | Form XObject overhead: the alpha-0 group-paint removal, form-dict default slimming, shared form resources, and the content operator-span lexer (added after `4e85845`) |
 | `src/cffhint.rs` | ~1.1K | Type2 hint stripping |
-| `src/reals.rs` | ~1.1K | Real-literal splice-back |
 | `src/signatures.rs` | ~1.1K | Digital-signature detection (`SignatureInfo`/`SignatureKind` live here; re-exported from `lib.rs`) |
 | `src/cmyk.rs` | ~1.1K | CMYK/YCCK JPEG decode/resample/encode/verify + the shared JPEG frame-header reader |
 | `src/jbig2.rs` | ~1.0K | JBIG2 generic region: T.88 MQ arithmetic encoder/decoder, templates 0-3, TPGD, AT pixels, PDF embedded-stream framing and its strict decode-back parser |

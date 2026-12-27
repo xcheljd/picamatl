@@ -25,9 +25,7 @@
 //!   the object it names, 7.3.10).
 //!
 //! All three decline signed and PDF/A-claiming documents (an encrypted
-//! input arrives decrypted and is re-encrypted on save, src/encrypt.rs), and
-//! every number they compare against 0 or 1 is guarded against lopdf's
-//! `f32` model (see [`Gate::decide`]).
+//! input arrives decrypted and is re-encrypted on save, src/encrypt.rs).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -84,21 +82,14 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
-    /// `input` is the raw file: lopdf holds reals as `f32`, so a literal such
-    /// as `1.00000001` (or a real too small for an `f32`) LOADS as exactly 1
-    /// (or 0) while a viewer parsing doubles sees something else. Any such
-    /// literal — or any object stream the scan cannot read — turns off every
-    /// decision that compares a number against 0 or 1.
-    pub(crate) fn decide(doc: &Document, input: &[u8], pdfa: bool) -> Gate {
+    pub(crate) fn decide(doc: &Document, pdfa: bool) -> Gate {
         let base = !pdfa && crate::signatures::detect_signatures(doc).is_empty();
         if !base {
             return Gate::default();
         }
-        let collapses = crate::reals::literals_may_collapse_to(input, &[0.0, 1.0]);
-        let (exact_zero, exact_one) = (!collapses[0], !collapses[1]);
         Gate {
-            drop_invisible: exact_zero && !has_knockout_group(doc) && !type3_invokes_xobject(doc),
-            slim: exact_zero && exact_one,
+            drop_invisible: !has_knockout_group(doc) && !type3_invokes_xobject(doc),
+            slim: true,
             share: true,
         }
     }
@@ -694,8 +685,7 @@ pub(crate) fn drop_invisible_group_paints(doc: &mut Document, gate: Gate) -> boo
     changed
 }
 
-/// The value is exactly the integer `n` (lopdf `f32` reals included; the
-/// gate guarantees no literal merely rounds to it).
+/// The value is exactly the integer `n`, as a viewer parsing doubles reads it.
 fn is_exactly(obj: &Object, n: i64) -> bool {
     match obj {
         Object::Integer(i) => *i == n,
@@ -1184,10 +1174,9 @@ mod tests {
         assert_eq!(forms_in(&out), 2);
     }
 
-    /// A ca literal that lopdf's f32 loads as exactly 0 but is not 0 to a
-    /// viewer that parses doubles: the whole removal is declined.
+    /// Tiny, but not 0 to a viewer that parses doubles.
     #[test]
-    fn alpha_literal_that_only_rounds_to_zero_is_not_zero() {
+    fn tiny_alpha_is_not_zero() {
         // Same length as the placeholder name, so no xref offset moves.
         let tiny = b"0.000000000000000000000000000000000000000000000001";
         let placeholder = b"/PLACEHOLDERxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
@@ -1204,14 +1193,6 @@ mod tests {
             .position(|w| w == placeholder)
             .unwrap();
         pdf[at..at + tiny.len()].copy_from_slice(tiny);
-        let doc = Document::load_mem(&pdf).unwrap();
-        let loaded_zero = doc.objects.values().any(|o| {
-            o.as_dict()
-                .ok()
-                .and_then(|d| d.get(b"ca").ok())
-                .is_some_and(|v| matches!(v, Object::Real(r) if *r == 0.0))
-        });
-        assert!(loaded_zero, "fixture: lopdf must load the literal as 0.0");
         let out = optimize_with_options(&pdf, OptimizeOptions::default());
         assert_eq!(forms_in(&out), 2);
     }
@@ -1312,13 +1293,12 @@ mod tests {
             .filter_map(|o| o.as_stream().ok())
             .filter(|s| s.dict.has(b"Matrix"))
             .count();
-        // Fm1's identity matrix stays too: with a 1.00000001 anywhere in the
-        // file, no loaded 1.0 is trusted. (Fm0, painted at alpha 0, is still
-        // removed — that decision only needs exact zeros.)
-        assert_eq!(
-            matrices, 2,
-            "with a 1.00000001 in the file no identity is trusted"
-        );
+        assert_eq!(matrices, 1, "only Fm1's true identity goes");
+        let near = 1.00000001;
+        assert!(doc.objects.values().any(|o| {
+            let matrix = o.as_stream().and_then(|s| s.dict.get(b"Matrix"));
+            matches!(matrix.and_then(Object::as_array).map(|m| &m[0]), Ok(Object::Real(r)) if *r == near)
+        }));
         assert_eq!(forms_in(&out), 2);
     }
 

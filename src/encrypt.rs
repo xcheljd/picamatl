@@ -2,7 +2,7 @@
 //! the input comes back unchanged.
 //!
 //! lopdf decrypts a document whose user password is empty while it loads it
-//! (lopdf 0.47 `reader.rs`, `load_encrypted_document`): it keeps the
+//! (lopdf 0.48 `reader.rs`, `load_encrypted_document`): it keeps the
 //! parameters in `Document::encryption_state`, removes `/Encrypt` from the
 //! trailer and its dictionary from `objects`. Everything picamatl does then
 //! works on plaintext, and a plain save would write an unencrypted file —
@@ -27,8 +27,7 @@
 //! `serialize::save_document` returns, after every post-pass), not on the
 //! `Document`. lopdf's own encrypted save (`Document::encrypt` then save)
 //! cannot write object streams — it falls back to one indirect object per
-//! dictionary — and it re-serializes every object, undoing the real-literal
-//! restoration of `src/reals.rs`. Working on the finished bytes keeps both:
+//! dictionary. Working on the finished bytes keeps them:
 //!
 //! * each indirect object keeps its exact bytes, except its string tokens
 //!   and, for a stream, its payload (and `/Length`), which are replaced by
@@ -66,9 +65,8 @@
 //!
 //! lopdf's writer packs every catalog and has no setting for it, so the
 //! catalog is moved here, on the finished bytes. That keeps the change inside
-//! the encrypted path (the unencrypted one cannot move by a byte), keeps the
-//! restored real literals, and leaves the proof as it was: the lifted object
-//! must decrypt to the plaintext file's catalog.
+//! the encrypted path (the unencrypted one cannot move by a byte) and
+//! leaves the proof as it was: the lifted object must decrypt to the plaintext file's catalog.
 //!
 //! The result is then loaded back with lopdf, which decrypts it with the
 //! empty password like any other input: the encryption parameters and the
@@ -463,8 +461,7 @@ struct Lifted {
 /// object, `None` when the object stream is not shaped the way this crate
 /// writes one.
 ///
-/// The members' bytes are moved, never re-serialized, so real literals
-/// `reals::restore` put back survive.
+/// The members' bytes are moved, never re-serialized.
 fn lift_catalog(doc: &Document, backend: DeflateBackend) -> Option<Option<Lifted>> {
     let catalog = doc.trailer.get(b"Root").ok()?.as_reference().ok()?;
     let (container, index) = match *doc.reference_table.get(catalog.0)? {
@@ -503,8 +500,7 @@ fn lift_catalog(doc: &Document, backend: DeflateBackend) -> Option<Option<Lifted
     let rest = if members == 0 {
         None
     } else {
-        // The table ends in a newline, as in `reals::objstm_edits`; a space
-        // is as valid. With a space, qpdf 12.3.2 warns "input stream is
+        // The table ends in a newline; a space is as valid. With a space, qpdf 12.3.2 warns "input stream is
         // complete but output may still be valid" on corpus/adobe-spec.pdf's
         // first object stream, whose Flate data is intact: its 64 KiB input
         // and output buffers happen to run out in the same inflate call.
@@ -744,7 +740,7 @@ const STREAM_TAIL: &[u8] = b"\nendstream \nendobj\n";
 /// Write one indirect object, encrypted. `span` is its plaintext bytes as
 /// lopdf's writer framed them (`N G obj\n...endobj\n`), `object` its parsed
 /// form. Only string tokens and a stream payload (with its `/Length`)
-/// change; every other byte, including restored real literals, is copied.
+/// change; every other byte is copied.
 fn encrypt_span(
     out: &mut Vec<u8>,
     span: &[u8],
@@ -1116,11 +1112,7 @@ fn proves_out(out: &[u8], plain: &Document, plan: &Plan) -> bool {
         .objects
         .iter()
         .filter(|(_, o)| !is_container(o))
-        .all(|(id, o)| {
-            back.objects
-                .get(id)
-                .is_some_and(|b| crate::reals::equivalent(o, b))
-        })
+        .all(|(id, o)| back.objects.get(id).is_some_and(|b| equivalent(o, b)))
     {
         return false;
     }
@@ -1141,6 +1133,23 @@ fn proves_out(out: &[u8], plain: &Document, plan: &Plan) -> bool {
         t
     };
     strip(&plain.trailer) == strip(&back.trailer)
+}
+
+/// The same object, stream payload included.
+fn equivalent(left: &Object, right: &Object) -> bool {
+    match (left, right) {
+        (Object::Stream(l), Object::Stream(r)) => l.dict == r.dict && l.content == r.content,
+        (Object::Array(l), Object::Array(r)) => {
+            l.len() == r.len() && l.iter().zip(r).all(|(a, b)| equivalent(a, b))
+        }
+        (Object::Dictionary(l), Object::Dictionary(r)) => {
+            l.len() == r.len()
+                && l.iter()
+                    .zip(r.iter())
+                    .all(|((lk, lv), (rk, rv))| lk == rk && equivalent(lv, rv))
+        }
+        _ => left == right,
+    }
 }
 
 #[cfg(test)]
@@ -1421,7 +1430,7 @@ pub(crate) mod tests {
     }
 
     /// [`rewritable_pdf`] with a catalog that carries a string (`/Lang`) and
-    /// a number to patch into a real literal an f32 cannot hold.
+    /// a number to patch into a real an `f32` cannot hold.
     fn catalog_with_string_and_real() -> Vec<u8> {
         let mut doc = Document::load_mem(&rewritable_pdf()).unwrap();
         let page = *doc.get_pages().values().next().unwrap();

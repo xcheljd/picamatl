@@ -1,12 +1,9 @@
-//! Render fidelity across the `f32` real-literal restoration (`src/reals.rs`).
+//! Render fidelity of numbers an `f32` cannot hold.
 //!
-//! lopdf holds every PDF real as an `f32`, so a literal like `/MediaBox [0 0
-//! 595.91998 841.91998]` — LibreOffice's ordinary A4 — comes back out of a
-//! save as `595.92 841.92`. That 2e-5 pt shift moves the page-to-device origin
-//! and re-grid-fits every glyph on the page. `src/reals.rs` splices the input's
-//! own literals back into the saved bytes; these tests are what proves it
-//! reaches the pixels. (The literals themselves are checked in the unit tests
-//! in `src/reals.rs`; here they are inside a deflated object stream.)
+//! LibreOffice's ordinary A4 is `/MediaBox [0 0 595.91998 841.91998]`. Written
+//! back as `595.92 841.92`, that 2e-5 pt shift moves the page-to-device origin
+//! and re-grid-fits every glyph on the page. lopdf held reals as `f32` until
+//! 0.48; these tests prove the exact value reaches the pixels.
 //!
 //! Poppler, not Ghostscript: `gs` rounds the page box to whole device pixels
 //! before fitting anything to the grid and is blind to this class of change at
@@ -100,7 +97,7 @@ fn assert_renders_identically(tool: &str, label: &str, input: &[u8], output: &[u
 }
 
 /// The two corpus documents whose `/MediaBox` literals cannot survive an `f32`
-/// round trip, and — before `src/reals.rs` — the only two that rendered
+/// round trip, and — before exact reals — the only two that rendered
 /// differently after a lossless run: 27 of 28 pages and 8 of 10.
 fn assert_corpus_file_renders_identically(name: &str) {
     let Some(tool) = pdftoppm() else {

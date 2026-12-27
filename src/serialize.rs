@@ -12,15 +12,12 @@ use lopdf::{Document, Object};
 use crate::deflate::{
     deflate_backend, deflate_zopfli, inflate_capped, png_defilter, png_filter, PNG_UP,
 };
-use crate::{reals, DeflateBackend, OptimizeOptions, MAX_REDEFLATE_BYTES};
+use crate::{DeflateBackend, OptimizeOptions, MAX_REDEFLATE_BYTES};
 
 /// Serialize the document, optionally using PDF 1.5 object-stream packing when
 /// `options.pack_object_streams` is true. The packed path produces smaller
 /// output for object-heavy documents but is more complex; the classic path is
 /// the always-available fallback and matches what lopdf ships.
-///
-/// Either path finishes by splicing the input's own real literals back in (see
-/// [`reals`]), so f32 parsing never changes a number's printed value.
 ///
 /// `pdfa1` (the run's `fonts::pdfa1_kept` decision: the output keeps a
 /// PDF/A-1 claim) forces the classic path AND a classic cross-reference
@@ -33,7 +30,6 @@ use crate::{reals, DeflateBackend, OptimizeOptions, MAX_REDEFLATE_BYTES};
 pub(crate) fn save_document(
     doc: &mut Document,
     options: OptimizeOptions,
-    literals: &reals::RealLiterals,
     pdfa1: bool,
     handler_floor: Option<(u32, u32)>,
 ) -> Result<Vec<u8>, lopdf::Error> {
@@ -60,12 +56,6 @@ pub(crate) fn save_document(
         doc.save_to(&mut out)?;
         out
     };
-    // Put back every real literal lopdf's f32 object model rounded off, while
-    // the cross-reference section this shifts is still uncompressed. A no-op
-    // unless the input actually carried a literal f32 cannot hold.
-    let out = reals::restore(out, literals).ok_or(lopdf::Error::Unimplemented(
-        "a coordinate f32 rounds visibly could not be restored",
-    ))?;
     // The zopfli backend can re-deflate the ObjStm the writer just emitted
     // (lopdf deflates it internally at zlib level 9, out of reach of the
     // final re-deflate pass). Must run BEFORE the xref compression below:
@@ -76,10 +66,10 @@ pub(crate) fn save_document(
         out
     };
     // Both save paths emit an uncompressed cross-reference stream; deflate it
-    // (PNG-Up-predicted when that is smaller). Strictly LAST: `reals::restore`
-    // and `rezopfli_objstm` above both rewrite raw xref rows in place and
-    // decline any xref stream that already carries a `/Filter`, so neither may
-    // ever see the compressed or predicted form.
+    // (PNG-Up-predicted when that is smaller). Strictly LAST: `rezopfli_objstm`
+    // above rewrites raw xref rows in place and declines any xref stream that
+    // already carries a `/Filter`, so it may never see the compressed or
+    // predicted form.
     Ok(compress_xref_stream(out, options.deflate_backend))
 }
 

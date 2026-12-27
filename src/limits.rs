@@ -15,6 +15,9 @@
 
 use lopdf::content::{Content, ContentOperations, Operation};
 
+use crate::deflate::inflate_capped;
+use crate::serialize::find_sub;
+
 /// Most tokens one content stream may hold and still be parsed.
 pub(crate) const MAX_CONTENT_TOKENS: usize = 4_000_000;
 
@@ -63,6 +66,56 @@ pub(crate) fn token_count(bytes: &[u8], limit: usize) -> usize {
         }
     }
     count
+}
+
+/// False when the object streams hold more tokens than
+/// [`objstm_token_limit`]: the document must not be parsed.
+pub(crate) fn object_streams_affordable(input: &[u8]) -> bool {
+    let limit = objstm_token_limit(input.len());
+    let mut tokens = 0usize;
+    visit_objstm_payloads(input, |payload| {
+        tokens = tokens.saturating_add(token_count(payload, limit));
+        tokens <= limit
+    });
+    tokens <= limit
+}
+
+/// Call `visit` with the inflated payload of every `FlateDecode` object
+/// stream in the raw input, one at a time (so only one is ever in memory),
+/// until it returns `false`.
+fn visit_objstm_payloads(input: &[u8], mut visit: impl FnMut(&[u8]) -> bool) {
+    let mut from = 0;
+    while let Some(tag_at) = find_sub(input, b"/ObjStm", from) {
+        from = tag_at + 1;
+        // An object header sits a few dozen bytes before its `/ObjStm` entry;
+        // bounding the backward search keeps this linear over the whole file
+        // rather than quadratic in the number of object streams.
+        let window = tag_at.saturating_sub(4096);
+        let payload = (|| {
+            let dict_start = input
+                .get(window..tag_at)
+                .and_then(|head| head.windows(3).rposition(|w| w == b"obj"))
+                .map(|at| window + at)?;
+            let stream_at = find_sub(input, b"stream", tag_at)?;
+            let dict = input.get(dict_start..stream_at)?;
+            if find_sub(dict, b"FlateDecode", 0).is_none()
+                || find_sub(dict, b"/DecodeParms", 0).is_some()
+            {
+                return None;
+            }
+            let mut at = stream_at + b"stream".len();
+            if input.get(at) == Some(&b'\r') {
+                at += 1;
+            }
+            if input.get(at) == Some(&b'\n') {
+                at += 1;
+            }
+            inflate_capped(input.get(at..)?, MAX_LOAD_STREAM_BYTES)
+        })();
+        if payload.is_some_and(|payload| !visit(&payload)) {
+            return;
+        }
+    }
 }
 
 /// Operator appended to a stream to prove the parser reached its end.

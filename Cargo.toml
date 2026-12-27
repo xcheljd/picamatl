@@ -14,7 +14,7 @@ keywords = ["pdf", "compression", "optimizer", "jpeg", "mozjpeg"]
 # without it, CLI browsers never see this crate.
 categories = ["compression", "multimedia::images", "command-line-utilities"]
 edition = "2021"
-# Dependency-driven floor, not from this crate's own code: lopdf (0.47 declares
+# Dependency-driven floor, not from this crate's own code: lopdf (0.48 declares
 # rust-version 1.88, edition 2024) and current image releases need 1.88.
 rust-version = "1.88.0"
 # Development scaffolding stays in the repository and out of the tarball:
@@ -42,7 +42,7 @@ fuzzing = []
 [dependencies]
 # default-features off keeps lopdf's chrono/jiff/time datetime backends (and its
 # rayon parsing) out of the tree; picamatl never parses PDF datetimes itself.
-# Re-verified on the 0.47 bump (2026-11-06): no datetime crate in `cargo tree`.
+# Re-verified on the 0.48 bump (2026-12-26): no datetime crate in `cargo tree`.
 lopdf = { version = "0.48", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 mozjpeg = "0.10"
