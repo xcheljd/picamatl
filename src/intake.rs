@@ -16,9 +16,12 @@ pub(crate) fn doubtful(doc: &Document, input: &[u8]) -> bool {
     // The cross-reference data was unusable and lopdf rebuilt it by scanning.
     // The scan cannot tell which copy of an object is current: it revives
     // freed objects and prefers an old plain copy to a newer one inside an
-    // object stream, which undoes incremental updates. A file that holds
-    // every object once leaves nothing to tell apart.
-    if doc.xref_recovery == Some(XrefRecovery::Reconstructed) && !holds_one_revision(doc, input) {
+    // object stream, which undoes incremental updates.
+    let rebuilt = doc.xref_recovery == Some(XrefRecovery::Reconstructed);
+    if rebuilt && !holds_one_revision(doc, input) {
+        return true;
+    }
+    if !rebuilt && ends_in_unfinished_update(input) {
         return true;
     }
     doc.objects.values().any(|obj| {
@@ -27,6 +30,19 @@ pub(crate) fn doubtful(doc: &Document, input: &[u8]) -> bool {
         matches!(obj, Object::Reference(_)) || has_infinite_real(obj)
     }) || stale_copy_loaded(doc, input)
         || mixes_encryption(doc, input)
+}
+
+/// Whether objects or a cross-reference table follow the last `startxref`: an
+/// update whose saving was cut short. The file opens as it was before, but a
+/// reader that scans finds the update.
+fn ends_in_unfinished_update(input: &[u8]) -> bool {
+    const KEY: &[u8] = b"startxref";
+    let last = input.windows(KEY.len()).rposition(|w| w == KEY);
+    last.is_some_and(|at| {
+        let tail = &input[at + KEY.len()..];
+        find_sub(tail, b"xref", 0).is_some()
+            || plain_objects(tail).is_none_or(|numbers| !numbers.is_empty())
+    })
 }
 
 /// Whether parts of the file are encrypted and parts are not, as when a tool
@@ -80,29 +96,112 @@ fn names_encryption(input: &[u8]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-/// Whether nothing in the raw file hints at a second version of any object:
-/// one classic trailer, no object or cross-reference streams, no deleted
-/// objects, and no object number defined twice. Reads stream data as if it
-/// were syntax, so a coincidence there can only decline.
+/// Whether a rebuilt file leaves nothing to choose between: every object is
+/// defined once, as a plain object or in an object stream, all of them
+/// loaded, no index calls one of them deleted, and every trailer names the
+/// same catalog. An update cannot change such a file without failing one of
+/// these. Reads stream data as if it were syntax, so a coincidence there can
+/// only decline.
 fn holds_one_revision(doc: &Document, input: &[u8]) -> bool {
-    let count = |needle: &[u8]| {
-        let (mut found, mut from) = (0, 0);
-        while let Some(at) = find_sub(input, needle, from) {
-            found += 1;
-            from = at + needle.len();
-        }
-        found
+    if doc.was_encrypted()
+        || !names_one_object(input, b"/Root", true)
+        || !names_one_object(input, b"/Info", false)
+    {
+        return false;
+    }
+    let Some(mut defined) = plain_objects(input) else {
+        return false;
     };
-    let structural = |obj: &Object| matches!(obj, Object::Stream(s) if s.dict.has_type(b"ObjStm") || s.dict.has_type(b"XRef"));
-    !doc.was_encrypted()
-        && count(b"trailer") == 1
-        && count(b"startxref") <= 1
-        && count(b"/ObjStm") == 0
-        && count(b"/XRef") == 0
-        && !doc.objects.values().any(structural)
-        // Object 0 heads the free list; any other entry is a deleted object.
-        && input.windows(18).filter(|w| is_free_entry(w)).count() <= 1
-        && defines_each_object_once(input)
+    let loaded: HashSet<u32> = doc.objects.keys().map(|id| id.0).collect();
+    if !defined.is_subset(&loaded) {
+        return false;
+    }
+    let (rows, mut deleted) = classic_deletions(input).unwrap_or_default();
+    // Object 0 heads the free list, hence one row more than was read.
+    if input.windows(18).filter(|w| is_free_entry(w)).count() > rows + 1 {
+        return false;
+    }
+    for obj in doc.objects.values() {
+        let Object::Stream(stream) = obj else {
+            continue;
+        };
+        if stream.dict.has_type(b"ObjStm") {
+            let Some(members) = member_numbers(doc, stream) else {
+                return false;
+            };
+            if !members
+                .into_iter()
+                .all(|n| loaded.contains(&n) && defined.insert(n))
+            {
+                return false;
+            }
+        } else if stream.dict.has_type(b"XRef") {
+            let Some(more) = stream_deletions(stream) else {
+                return false;
+            };
+            deleted.extend(more);
+        }
+    }
+    deleted.is_disjoint(&defined)
+}
+
+/// Whether every `key` in the raw file is followed by the same `12 0 R`.
+fn names_one_object(input: &[u8], key: &[u8], required: bool) -> bool {
+    let mut named = None;
+    let mut from = 0;
+    while let Some(at) = find_sub(input, key, from) {
+        from = at + key.len();
+        let mut words = input[from..]
+            .split(u8::is_ascii_whitespace)
+            .filter(|word| !word.is_empty());
+        // A longer key, or not a trailer's: `/RootFoo`, `/Info(...)`.
+        if input.get(from).is_some_and(|b| !b.is_ascii_whitespace()) {
+            continue;
+        }
+        let number = words.next().and_then(ascii_number);
+        let generation = words.next().and_then(ascii_number);
+        let reference = words.next().is_some_and(|word| word.starts_with(b"R"));
+        let (Some(number), Some(generation), true) = (number, generation, reference) else {
+            return false;
+        };
+        if *named.get_or_insert((number, generation)) != (number, generation) {
+            return false;
+        }
+    }
+    named.is_some() || !required
+}
+
+fn ascii_number(digits: &[u8]) -> Option<u32> {
+    std::str::from_utf8(digits).ok()?.parse().ok()
+}
+
+/// The object numbers of all `12 0 obj` headers, or `None` when one appears
+/// twice.
+fn plain_objects(input: &[u8]) -> Option<HashSet<u32>> {
+    fn space(b: u8) -> bool {
+        b == 0 || b.is_ascii_whitespace()
+    }
+    fn trim(head: &[u8]) -> &[u8] {
+        &head[..head.iter().rposition(|&b| !space(b)).map_or(0, |i| i + 1)]
+    }
+    // The digits that end `head`, and what is before them.
+    fn number(head: &[u8]) -> Option<(u32, &[u8])> {
+        let digits = head.iter().rev().take_while(|b| b.is_ascii_digit());
+        let start = head.len() - digits.take(20).count();
+        Some((ascii_number(&head[start..])?, &head[..start]))
+    }
+    let mut seen = HashSet::new();
+    let mut from = 0;
+    while let Some(at) = find_sub(input, b"obj", from) {
+        from = at + 3;
+        let id = number(trim(&input[..at]))
+            .filter(|(_, head)| head.last().is_some_and(|&b| space(b)))
+            .and_then(|(_, head)| number(trim(head)));
+        if id.is_some_and(|(id, _)| !seen.insert(id)) {
+            return None;
+        }
+    }
+    Some(seen)
 }
 
 /// A classic cross-reference row for a free object: `0000000000 65535 f`.
@@ -113,27 +212,83 @@ fn is_free_entry(row: &[u8]) -> bool {
         && row[..10].iter().chain(&row[11..16]).all(u8::is_ascii_digit)
 }
 
-/// Whether no object number appears twice in a `12 0 obj` header.
-fn defines_each_object_once(input: &[u8]) -> bool {
-    // The digits that end `head`, and what is before them.
-    fn number(head: &[u8]) -> Option<(u64, &[u8])> {
-        let digits = head.iter().rev().take_while(|b| b.is_ascii_digit());
-        let start = head.len() - digits.take(20).count();
-        let text = std::str::from_utf8(&head[start..]).ok()?;
-        Some((text.parse().ok()?, &head[..start]))
-    }
-    let mut seen = HashSet::new();
+/// The objects the classic cross-reference tables in the raw file call
+/// deleted, and how many such rows they hold. `None` when a table cannot be
+/// read.
+fn classic_deletions(input: &[u8]) -> Option<(usize, HashSet<u32>)> {
+    let (mut rows, mut deleted) = (0, HashSet::new());
     let mut from = 0;
-    while let Some(at) = find_sub(input, b"obj", from) {
-        from = at + 3;
-        let id = number(input[..at].trim_ascii_end())
-            .filter(|(_, head)| head.last().is_some_and(u8::is_ascii_whitespace))
-            .and_then(|(_, head)| number(head.trim_ascii_end()));
-        if id.is_some_and(|(id, _)| !seen.insert(id)) {
-            return false;
+    while let Some(at) = find_sub(input, b"xref", from) {
+        from = at + 4;
+        if input[..at].ends_with(b"start") {
+            continue;
+        }
+        let mut words = input[from..]
+            .split(u8::is_ascii_whitespace)
+            .filter(|word| !word.is_empty());
+        loop {
+            let first = words.next()?;
+            if first.starts_with(b"trailer") {
+                break;
+            }
+            let (first, count) = (ascii_number(first)?, ascii_number(words.next()?)?);
+            for n in 0..count {
+                words.next().filter(|w| w.len() == 10)?;
+                words.next().filter(|w| w.len() == 5)?;
+                match words.next()? {
+                    b"n" => {}
+                    b"f" => {
+                        rows += 1;
+                        deleted.insert(first.checked_add(n)?);
+                    }
+                    _ => return None,
+                }
+            }
         }
     }
-    true
+    deleted.remove(&0);
+    Some((rows, deleted))
+}
+
+/// The objects a cross-reference stream calls deleted. `None` when it cannot
+/// be read.
+fn stream_deletions(stream: &lopdf::Stream) -> Option<HashSet<u32>> {
+    let ints = |key: &[u8]| -> Option<Vec<usize>> {
+        let items = stream.dict.get(key).ok()?.as_array().ok()?;
+        let ints = items.iter().map(|o| usize::try_from(o.as_i64().ok()?).ok());
+        ints.collect()
+    };
+    let widths = ints(b"W")?;
+    let &[kind, second, third] = widths.as_slice() else {
+        return None;
+    };
+    if kind > 1 || second > 8 || third > 8 {
+        return None;
+    }
+    let ranges = if stream.dict.has(b"Index") {
+        ints(b"Index")?
+    } else {
+        let size = stream.dict.get(b"Size").ok()?.as_i64().ok()?;
+        vec![0, usize::try_from(size).ok()?]
+    };
+    let payload = stream
+        .decompressed_content_with_limit(MAX_LOAD_STREAM_BYTES)
+        .ok()?;
+    let mut rows = payload.chunks_exact((kind + second + third).max(1));
+    let mut deleted = HashSet::new();
+    for range in ranges.chunks(2) {
+        let &[first, count] = range else {
+            return None;
+        };
+        for n in 0..count {
+            // Without a kind column every entry is in use.
+            if rows.next()?.first() == Some(&0) && kind == 1 {
+                deleted.insert(u32::try_from(first.checked_add(n)?).ok()?);
+            }
+        }
+    }
+    deleted.remove(&0);
+    Some(deleted)
 }
 
 /// A real past the `f64` range: it would be written as `inf`.
@@ -240,9 +395,32 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_update_is_left_alone() {
+        let mut doc = Document::with_version("1.4");
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog" });
+        doc.trailer.set("Root", catalog);
+        let mut pdf = Vec::new();
+        doc.save_to(&mut pdf).unwrap();
+        for (tail, expected) in [
+            ("", false),
+            ("junk\n", false),
+            ("xref\n1 1\n0000000000 00001 f \n", true),
+            ("1 0 obj\n(b)\nendobj\n", true),
+        ] {
+            let pdf = [&pdf, tail.as_bytes()].concat();
+            let doc = Document::load_mem(&pdf).unwrap();
+            assert_eq!(doc.xref_recovery, None);
+            assert_eq!(doubtful(&doc, &pdf), expected, "{tail}");
+        }
+    }
+
+    #[test]
     fn rebuilt_file_with_one_revision_is_trusted() {
         assert!(!declined(""));
         assert!(!declined("77 0 obj\n<</A 1>>\nendobj\n"));
+        assert!(!declined(
+            "77 0 obj\n<</Type/ObjStm/N 1/First 5/Length 8>>stream\n78 0 (a)\nendstream\nendobj\n"
+        ));
     }
 
     #[test]
@@ -250,8 +428,16 @@ mod tests {
         for extra in [
             "1 0 obj\n<</A 1>>\nendobj\n",
             "1  1\nobj\n<</A 1>>\nendobj\n",
-            "77 0 obj\n<</A 1>>\nendobj\ntrailer\n<</Size 78>>\n",
-            "77 0 obj\n<</Type/ObjStm>>\nendobj\n",
+            // Another catalog, and another information dictionary.
+            "77 0 obj\n<</A 1>>\nendobj\ntrailer\n<</Size 78/Root 77 0 R>>\n",
+            "77 0 obj\n<</A 1>>\nendobj\ntrailer\n<</Info 77 0 R/Info 78 0 R>>\n",
+            // A second copy of object 1, and one nothing can read.
+            "77 0 obj\n<</Type/ObjStm/N 1/First 4/Length 7>>stream\n1 0 (a)\nendstream\nendobj\n",
+            "77 0 obj\n<</Type/ObjStm/N 1/First 4/Filter/No/Length 7>>stream\n8 0 (a)\nendstream\nendobj\n",
+            // Object 77 is there, but deleted.
+            "77 0 obj\n<</A 1>>\nendobj\nxref\n77 1\n0000000000 00001 f \ntrailer\n<<>>\n",
+            "77 0 obj\n<</A 1>>\nendobj\n78 0 obj\n<</Type/XRef/W[1 1 1]/Index[77 1]/Length 3>>stream\n\0\0\0\nendstream\nendobj\n",
+            "1\0 0\0obj\n<</A 1>>\nendobj\n",
             "0000000009 00001 f \n0000000000 65535 f \n",
         ] {
             assert!(declined(extra), "{extra}");

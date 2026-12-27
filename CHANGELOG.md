@@ -15,9 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **More damaged files are optimized**: files whose index is damaged, but that
+  hold every object exactly once. This now includes files with object streams,
+  files prepared for fast web view, and files with a cross-reference stream.
+  Of 32 public PDFs damaged in three ways, 16 are now optimized, up from 4 to
+  6. Files with real edits still come back unchanged.
 - The README and the API documentation no longer call the defaults lossless:
   they may resample over-resolved images and re-encode JPEGs. The behaviour
   has not changed.
+
+### Fixed
+
+- **A file whose last update was not completely saved is left alone.** It opens
+  as it was before the update, and a rewrite dropped the rest, which some
+  readers can recover.
 
 ## [0.4.8] - 2026-12-27
 

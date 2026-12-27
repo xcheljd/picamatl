@@ -44,10 +44,8 @@ Feature roadmap. Last revised: 2026-12-27.
 1. **macOS and Windows tests**: run the test suite there, not only the
    release builds.
 2. **JSON output** for scripting (`--json`, a machine-readable summary).
-3. **More damaged files optimized**: trust a rebuilt file that has one
-   cross-reference stream and no sign of an earlier version.
-4. **Presets**: `--preset web/print/archive` mapping to curated flag sets.
-5. **Corpus growth**: broader third-party document classes in the benchmark
+3. **Presets**: `--preset web/print/archive` mapping to curated flag sets.
+4. **Corpus growth**: broader third-party document classes in the benchmark
    corpus.
 
 ## Considering

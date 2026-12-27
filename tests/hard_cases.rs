@@ -771,3 +771,28 @@ fn signed_widget_outside_the_field_tree_is_seen() {
     let signed = |o: &Object| matches!(o, Object::Dictionary(d) if d.has(b"ByteRange"));
     assert!(flattened(name).objects.values().any(signed));
 }
+
+/// The index is damaged. With one version of every object the file is
+/// optimized; when it was edited, only the undamaged index knew which copy
+/// is current.
+#[test]
+fn damaged_index_is_repaired_only_without_edits() {
+    let pdf = fixture("dmg_whole");
+    let out = optimize_with_options(&pdf, OptimizeOptions::default());
+    assert!(out.len() < pdf.len());
+    let doc = Document::load_mem(&out).unwrap();
+    assert!(doc.xref_recovery.is_none());
+    let page = doc.get_pages()[&1];
+    assert!(holds(&doc.get_page_content(page), b"(OLD) Tj"));
+
+    for name in [
+        "dmg_edited",
+        "dmg_deleted",
+        "dmg_new_root",
+        "dmg_unfinished",
+    ] {
+        let pdf = fixture(name);
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        assert!(out == pdf, "{name} was rewritten");
+    }
+}

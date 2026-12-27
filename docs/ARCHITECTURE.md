@@ -66,9 +66,10 @@ skipped (`lost_objects`): a rewrite would lose it for good. `src/intake.rs`
 holds the doubts about a load that succeeded: cross-reference data rebuilt by
 scanning in a file that may hold two versions of an object, an unreadable update whose old copy an object stream supplied, an
 object that is only a reference, a number too large for a double, and a file
-only partly encrypted. The rebuilt-xref check trusts only files with a classic
-trailer, so a damaged file with a single cross-reference stream still comes
-back unchanged.
+only partly encrypted. A rebuilt file is trusted when nothing is left to choose: every
+object is defined once, plain or in an object stream, all of them loaded, no
+index calls one deleted, and all trailers name the same catalog. A file that
+ends in an update without its index comes back unchanged as well.
 
 **Phase A — coalescing (pre-plan):**
 - Legacy-filter transcode (`src/legacy.rs`) — always on: streams stored with
