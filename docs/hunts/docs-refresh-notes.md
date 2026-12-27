@@ -162,3 +162,8 @@ to `aecd742`; nine Ghostscript sizes moved by at most 6 bytes.
 
 Every size lane again on lopdf 0.48, Ghostscript 10.08.1. No percentage moved;
 irs-1040gi, wiki-pdf and wiki-cmyk-topic moved by at most 12 bytes.
+
+## Refresh of 2026-12-27, 0.4.8 (`08f93ef`)
+
+Every size lane again, Ghostscript 10.08.1. The README tables are identical to
+`32b1a0f`.
