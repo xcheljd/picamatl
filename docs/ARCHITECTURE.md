@@ -60,7 +60,7 @@ page's `/Contents` did not load, or when anything reachable from the trailer
 refers to an object the cross-reference data lists as in use but lopdf
 skipped (`lost_objects`): a rewrite would lose it for good. `src/intake.rs`
 holds the doubts about a load that succeeded: cross-reference data rebuilt by
-scanning, an unreadable update whose old copy an object stream supplied, an
+scanning in a file that may hold two versions of an object, an unreadable update whose old copy an object stream supplied, an
 object that is only a reference, and a number too large for a double.
 
 **Phase A — coalescing (pre-plan):**

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Damaged files that hold a single version are optimized again.** Since
+  0.4.6 every file whose cross-reference data had to be rebuilt came back
+  unchanged. That now happens only when the file may hold an edited object.
+
+### Fixed
+
+- A second run could still shave a few bytes off a subset font. The first run
+  now finishes the job.
+
 ## [0.4.7] - 2026-12-26
 
 ### Changed
