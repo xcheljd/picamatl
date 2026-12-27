@@ -43,7 +43,7 @@ fuzzing = []
 # default-features off keeps lopdf's chrono/jiff/time datetime backends (and its
 # rayon parsing) out of the tree; picamatl never parses PDF datetimes itself.
 # Re-verified on the 0.47 bump (2026-11-06): no datetime crate in `cargo tree`.
-lopdf = { version = "0.47", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 mozjpeg = "0.10"
 # Re-deflating downsampled FlateDecode images at a controlled level (9) with

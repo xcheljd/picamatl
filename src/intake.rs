@@ -7,7 +7,7 @@ use lopdf::{Document, LoadOptions, Object, ObjectStream};
 use crate::limits::MAX_LOAD_STREAM_BYTES;
 
 /// From here on an `f32` is off by up to 1/128 of a unit or more.
-const COARSE_REAL: f32 = 131_072.0;
+const COARSE_REAL: f64 = 131_072.0;
 
 /// True when a rewrite of `doc`, loaded from `input`, could show something
 /// other than `input` does.

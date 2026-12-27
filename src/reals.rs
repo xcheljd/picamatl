@@ -1087,8 +1087,8 @@ mod tests {
                 "MediaBox" => vec![
                     Object::Integer(0),
                     Object::Integer(0),
-                    Object::Real(width),
-                    Object::Real(height),
+                    width.into(),
+                    height.into(),
                 ],
             }),
         );

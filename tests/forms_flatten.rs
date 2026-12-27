@@ -94,7 +94,7 @@ fn appearance_with(
     let mut dict = dictionary! {
         "Type" => "XObject",
         "Subtype" => "Form",
-        "BBox" => vec![0.into(), 0.into(), Object::Real(w as f32), Object::Real(h as f32)],
+        "BBox" => vec![0.into(), 0.into(), Object::Real(w.into()), Object::Real(h.into())],
     };
     if let Some(font_id) = font_id {
         dict.set(
@@ -652,7 +652,7 @@ fn burn_matrix_places_the_appearance_at_the_widget_rect() {
         .iter()
         .map(|o| match o {
             Object::Integer(i) => *i as f32,
-            Object::Real(r) => *r,
+            Object::Real(r) => *r as f32,
             other => panic!("non-numeric cm operand {other:?}"),
         })
         .collect();

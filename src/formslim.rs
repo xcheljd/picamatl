@@ -268,7 +268,7 @@ pub(crate) fn op_spans(bytes: &[u8]) -> Option<Vec<(Range<usize>, Vec<u8>)>> {
 #[derive(Clone, Copy)]
 struct PaintState {
     /// Nonstroking alpha constant (`/ca`).
-    ca: Option<f32>,
+    ca: Option<f64>,
     /// Blend mode is Normal (or Compatible).
     normal_blend: Option<bool>,
     /// Soft mask is `/None`.
@@ -296,7 +296,7 @@ impl PaintState {
         };
         if let Ok(ca) = gs.get(b"ca") {
             self.ca = match resolve(doc, ca) {
-                Object::Integer(i) => Some(*i as f32),
+                Object::Integer(i) => Some(*i as f64),
                 Object::Real(r) => Some(*r),
                 _ => None,
             };
@@ -699,7 +699,7 @@ pub(crate) fn drop_invisible_group_paints(doc: &mut Document, gate: Gate) -> boo
 fn is_exactly(obj: &Object, n: i64) -> bool {
     match obj {
         Object::Integer(i) => *i == n,
-        Object::Real(r) => *r == n as f32,
+        Object::Real(r) => *r == n as f64,
         _ => false,
     }
 }

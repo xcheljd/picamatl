@@ -3708,7 +3708,7 @@ fn count_object_references(doc: &Document) -> HashMap<ObjectId, usize> {
 fn objects_equivalent(a: &Object, b: &Object) -> bool {
     match (a, b) {
         (Object::Integer(i), Object::Real(r)) | (Object::Real(r), Object::Integer(i)) => {
-            *i as f32 == *r
+            *i as f64 == *r
         }
         (Object::Array(x), Object::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| objects_equivalent(p, q))

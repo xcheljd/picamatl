@@ -53,7 +53,7 @@ impl Mat {
         };
         let num = |o: &Object| match resolve(doc, o) {
             Object::Integer(i) => Some(*i as f32),
-            Object::Real(r) => Some(*r),
+            Object::Real(r) => Some(*r as f32),
             _ => None,
         };
         Some(Mat {
@@ -464,7 +464,7 @@ fn user_unit(doc: &Document, page_id: ObjectId) -> f32 {
         .map(|u| resolve(doc, u));
     match unit {
         Ok(Object::Integer(i)) => (*i as f32).max(1.0),
-        Ok(Object::Real(r)) if r.is_finite() => r.max(1.0),
+        Ok(Object::Real(r)) if r.is_finite() => (*r as f32).max(1.0),
         _ => 1.0,
     }
 }

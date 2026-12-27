@@ -307,7 +307,7 @@ fn g4_dictionary_ok(doc: &Document, dict: &lopdf::Dictionary, image_mask: bool) 
         };
         let is = |o: &Object, n: i64| match resolve(doc, o) {
             Object::Integer(i) => *i == n,
-            Object::Real(r) => *r == n as f32,
+            Object::Real(r) => *r == n as f64,
             _ => false,
         };
         if !matches!(items.as_slice(), [lo, hi] if is(lo, 0) && is(hi, 1)) {

@@ -886,7 +886,7 @@ fn numbers(doc: &Document, object: &Object, count: usize) -> Option<Vec<f64>> {
         .iter()
         .map(|v| match resolve(doc, v) {
             Object::Integer(i) => Some(*i as f64),
-            Object::Real(r) => Some(f64::from(*r)),
+            Object::Real(r) => Some(*r),
             _ => None,
         })
         .collect()
