@@ -23,8 +23,9 @@ that backs that claim:
    failure shapes: panic, degenerate input, parse error.
 
    Known limits, stated plainly: the boundary does not catch a consumer
-   build with `panic = "abort"`, and it cannot catch an abort/segfault
-   inside the compiled C JPEG codec. Mitigation for the latter is narrow
+   build with `panic = "abort"`, running out of memory, or an abort/segfault
+   inside the compiled C JPEG codec. The next point is the defence against
+   the second. Mitigation for the last is narrow
    attack surface (a JPEG codec is not a PostScript interpreter) plus
    decode-back verification with independent decoders.
 
@@ -55,7 +56,8 @@ that backs that claim:
    encrypted document is optimized only when it opens without a password
    and its encryption is one picamatl re-applies and proves (the output is
    decrypted again and must match); otherwise it is returned unchanged. It
-   is never written out unencrypted.
+   is never written out unencrypted. A file that is only partly encrypted is
+   returned unchanged too.
 
 ## Known caveats
 
@@ -68,8 +70,9 @@ that backs that claim:
 ## Fuzzing
 
 cargo-fuzz targets live in `fuzz/` (see `fuzz/README.md`): the whole
-pipeline under default and all-options settings, plus focused targets for the
-JPEG, Type1, CFF, TrueType, Flate/PNG-predictor and content-stream parsers.
+pipeline under default, all-options and no-packing settings, plus focused
+targets for the JPEG, Type1, CFF, TrueType, Flate/PNG-predictor, legacy-filter
+(LZW, ASCII85, ASCIIHex, RunLength), JBIG2, CCITT and content-stream parsers.
 They are run locally; CI only checks that they compile. The rest of the evidence is regression tests
 for crafted, truncated, and degenerate inputs. Reports from fuzzers you run
 yourself are welcome and will be credited.

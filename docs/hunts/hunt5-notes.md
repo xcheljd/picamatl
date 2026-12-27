@@ -322,7 +322,7 @@ Updating HUNT4's totals table:
 | bucket | bytes | status |
 |---|---|---|
 | item 1, baseline JPEGs | 53,669 | **shipped, default on** |
-| item 1, progressive JPEGs | ~6,473 | **not implemented** — needs a full progressive decoder (§3) |
+| item 1, progressive JPEGs | ~6,473 | shipped later, in 0.4.0 (this round had left it out, §3) |
 | item 12, CFF hint strip | 35,849 | **shipped**, `--strip-hinting` |
 | item 10, interpreter-verified CFF merge (±1 unit) | 9,124 | still deferred, still high cost |
 | items 2–9, 11 | 0 | rejections still confirmed |

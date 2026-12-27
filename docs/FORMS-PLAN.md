@@ -18,9 +18,12 @@ doing so. Form structure is where documents break and — much worse — where
 packet set unconditionally — including, on a *filled* form, the values.
 
 `--flatten-forms` is the consent to trade interactivity for bytes, under a
-contract that Ghostscript does not offer: **no value is ever silently lost.**
-Where a value cannot be preserved, picamatl declines the whole document and hands
-back the input bytes.
+contract that Ghostscript does not offer: **a value the page shows stays on the
+page, and a value it does not show keeps the form.** Where a value cannot be
+preserved, picamatl declines to flatten and optimizes the document as it would
+without the flag. The one known exception is under
+[Known limit](#what-the-data-is-preserved-means) below: a field that shows one
+value and stores another.
 
 The difference is not theoretical. `scripts/forms-vs-gs.sh` runs both tools
 over three inputs:
@@ -251,15 +254,9 @@ weaker check of the two; it only sees a geometry change once an edge crosses a
 pixel centre. Offsetting the burn `cm` by 0.02 pt fails both, by 0.005 pt only
 the anti-aliased one, by 0.001 pt neither.
 
-Two corpus files *do* render differently, and neither has a form: `wiki-pdf.pdf`
-(27 of 28 pages) and `wiki-cmyk-topic.pdf` (8 of 10). The cause is not
-flattening — the flag is inert on both, D2 — and it is not any opt-in pass; it
-reproduces with every flag off. It is `lopdf`'s `Object::Real(f32)` rewriting
-`/MediaBox [0 0 595.91998 841.91998]` as `595.92 x 841.92`, which moves the
-origin of the page-to-device transform by 2e-5 pt and re-grid-fits every glyph
-on the page. Restoring only those four literals takes both files to 0 differing
-pages. See the upstream f32-reals issue draft (held privately pending filing); there is no fix available
-downstream, because the digits are gone by the time `Document::load` returns.
+Until 0.4.7, `wiki-pdf.pdf` and `wiki-cmyk-topic.pdf` needed a repair pass to
+render identically, because lopdf rounded their page boxes. lopdf 0.48 keeps
+the exact numbers.
 
 `census-brief.pdf` gains a small win (a vestigial `/AcroForm` whose `/DR` font
 resources become unreferenced). Every other corpus file is untouched: no

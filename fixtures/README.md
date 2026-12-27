@@ -14,7 +14,7 @@ is the real-font fixture for the font-subsetting tests in `src/fonts.rs` and
 the dev-only `scripts/verify-fonts.sh` harness. The font is used only to
 build test PDFs; it is not distributed with the crate binary.
 
-The `real_file_shrinks_when_present` test in `src/lib.rs` runs against this
+The `real_file_shrinks_when_present` test in `src/tests.rs` runs against this
 fixture **by default** (not opt-in): measured runtime is ~0.1 s in a debug
 build, cheap enough to keep in every `cargo test` run. Override the input with
 `PICAMATL_TEST_PDF=/path/to/other.pdf`; `PICAMATL_TEST_PACK=1` opts into
@@ -52,5 +52,5 @@ which lopdf leaves undecrypted) come back unchanged.
 ## `hard/`
 
 Small synthetic PDFs, made for `tests/hard_cases.rs`: valid files an
-optimizer can easily get wrong, and files under 5 KB that ask for gigabytes
-or never finish. The test that uses each one says what it shows.
+optimizer can easily get wrong, and small files that ask for gigabytes or
+never finish. The test that uses each one says what it shows.

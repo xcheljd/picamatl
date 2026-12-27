@@ -6,10 +6,10 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 **Shrink a real 58-page technical report by 74.4% with the accessibility
-tags intact — without uploading it anywhere.** Picamatl is a pure-Rust
+tags intact — without uploading it anywhere.** Picamatl is a Rust
 optimizer that downsamples over-resolution images to their effective
-on-page DPI — lossless by default, never larger than the input, and safe
-on untrusted files. No AGPL, no Ghostscript, no network.
+on-page DPI — visually faithful by default, never larger than the input, and
+built for untrusted files. No AGPL, no Ghostscript, no network.
 
 **Your documents never leave your machine.** Free web tools make you upload
 client contracts, medical forms, and financial records to someone else's
@@ -18,16 +18,19 @@ local-only. What happens on your disk stays on your disk.
 
 **Your PDFs come out working.** Accessibility tags survive. Forms survive.
 Text extracts identically. Output is never larger than the input — any
-change that can't prove it shrinks is declined. Malformed or hostile PDFs
-come back byte-for-byte unchanged, never corrupted.
+change that can't prove it shrinks is declined. When picamatl has any doubt
+about a file, the file comes back byte for byte unchanged.
 
-**No Ghostscript.** Picamatl is pure Rust — no shelled-out processors, no
-AGPL license contaminating your product, no PostScript interpreter CVE
-surface pointed at untrusted input. One of the very few PDF compressors
-that can say that.
+**No Ghostscript.** Picamatl is written in Rust, with one bundled C library
+([mozjpeg], for JPEG) — no shelled-out processors, no AGPL license
+contaminating your product, no PostScript interpreter CVE surface pointed at
+untrusted input.
 
-- **Defaults are lossless** — encoding classes preserved, accessibility
-  kept, metadata kept.
+- **Defaults are visually faithful** — images stored at a higher resolution
+  than the page shows are resampled, and JPEGs may be re-encoded at quality
+  78. Text, vectors, accessibility tags and metadata are kept, and no
+  losslessly stored image becomes lossy. `--target-dpi 0` leaves every
+  image's pixels alone.
 - **Effective-DPI aware** — an image reused across pages is sized to its
   largest placement; only genuinely over-resolved images are downsampled.
 
@@ -59,7 +62,7 @@ in a pipeline:
 
 ```text
 no --output given: writing to report.optimized.pdf (use -o to choose a path, --output-dir/--suffix for batches, or --force to overwrite the input)
-report.pdf: 16804107 bytes -> 4297986 bytes (74.4% saved) in 1.21s -> report.optimized.pdf
+report.pdf: 16804107 bytes -> 4297941 bytes (74.4% saved) in 1.43s -> report.optimized.pdf
 ```
 
 No toolchain? Prebuilt binaries for Linux, macOS, and Windows are on the
@@ -85,8 +88,9 @@ medical, financial — and "just upload it to our free tool" has never been
 an acceptable answer. Picamatl is a local command that never phones home.
 
 **You maintain infrastructure that processes PDFs in bulk** — and you need
-the guarantee that malformed input cannot crash the worker: picamatl
-returns the input unchanged on any error, panic, or non-shrinking result.
+a worker that survives malformed input: picamatl returns the input unchanged
+on any error, panic, or non-shrinking result, and limits the memory and work a
+file can ask for. [SECURITY.md](SECURITY.md) says what that cannot catch.
 
 → **Architecture**: see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the
 pipeline, invariants, and source map.
@@ -140,7 +144,15 @@ This is enforced by a `std::panic::catch_unwind` boundary around the whole
 pipeline (a panic deep in the JPEG decoder, the mozjpeg encoder, or the PDF
 parser becomes the same graceful fallback as an ordinary error) and pinned by
 regression tests for the three failure shapes: panic, degenerate input, and
-parse error. Picamatl is safe to run on untrusted input in an automated pipeline.
+parse error. Running out of memory, or a crash inside the bundled C JPEG
+library, cannot be caught this way: picamatl prices streams before it decodes
+them to keep clear of both, and a service that needs a hard guarantee should
+run it in a subprocess. See [SECURITY.md](SECURITY.md).
+
+**Known limits.** A second run normally changes nothing; on one of the 1,134
+public test files we tried, it still saved 17 bytes. On two of those files,
+Ghostscript draws the edges of some letters slightly differently after font
+subsetting, while poppler draws them the same.
 
 **Numbers keep the value they had in the input.** A viewer parses reals as
 doubles and grid-fits the whole page against its box, so rounding
@@ -154,8 +166,8 @@ Chrome-printed Wikipedia article in the corpus (`wiki-pdf`) render differently
 Every run re-serializes the whole document, so a `/ByteRange` digest — which
 pins file offsets — is invalid in the output. Before optimizing, picamatl
 walks the `/AcroForm` field tree (through `/Kids`, inheriting `/FT` and
-`/V`), the merged field/widget signature dictionaries some writers emit, and
-the catalog's `/Perms` `/UR3` usage-rights and `/DocMDP` certification
+`/V`), the merged field/widget signature dictionaries some writers emit,
+signed widgets the field list leaves out, and the catalog's `/Perms` `/UR3` usage-rights and `/DocMDP` certification
 entries — then prints one warning naming each signature it found and the
 object number it lives in. Pass `--on-signature silence` in pipelines that
 pre-filter signed files.
@@ -302,8 +314,8 @@ compared page by page against the *original*, both pages land measurably
 closer to it than the defaults do (mean absolute difference 0.178 → 0.070 and
 0.106 → 0.046) and the other 78 pages are unchanged. Classification costs one
 full-resolution decode per over-resolution image; on the two heaviest corpus
-files the flag costs little (median of three runs: `irs-1040gi` 4.15 s →
-4.27 s, `adobe-spec` 3.87 s → 3.88 s).
+files the flag costs little (median of three runs: `irs-1040gi` 3.73 s →
+3.97 s; `adobe-spec` 4.80 s and 4.71 s, no measurable difference).
 
 **Picamatl will never lossy-symbol-encode your scans.** Symbol-mode JBIG2 — the
 encoding behind the Xerox scanner scandal, where visually plausible character
@@ -362,8 +374,9 @@ every other message it emits; stdout carries only `--help` and `--version`.
 ## Measured results
 
 All sizes in this section were measured on 2026-12-27 with a release build of
-`08f93ef` and Ghostscript 10.08.1. Timings and picamatl's
-page-render comparisons date from 2026-11-17 (`4e85845`). The commands are in
+`08f93ef` and Ghostscript 10.08.1. Timings and page-render comparisons were
+redone the same day with the released 0.4.8, on a 16-core desktop in normal
+use, so expect the timings to vary by some 10%. The commands are in
 [`docs/hunts/docs-refresh-notes.md`](docs/hunts/docs-refresh-notes.md).
 
 On the committed synthetic fixture (`fixtures/sample.pdf`, four pages as of
@@ -392,8 +405,8 @@ On a public real-world document —
 58-page technical report — picamatl at defaults takes 16,804,107 bytes
 to **4,297,941 bytes, a 74.4% reduction**, byte-stable under repeated
 optimization (0.4.0 released at 4,443,883). Ghostscript's `/ebook` preset
-produces 4,931,396 bytes — picamatl is **12.8% smaller**, stays lossless, and
-keeps the accessibility structure tree. With explicit consent
+produces 4,931,396 bytes — picamatl is **12.8% smaller**, turns no lossless
+image into a JPEG, and keeps the accessibility structure tree. With explicit consent
 (`--allow-lossy`) picamatl reaches 3,254,032 bytes, smaller than
 Ghostscript's forced 130-DPI + `DCTEncode` lane, without ever re-encoding
 without consent.
@@ -404,7 +417,7 @@ without consent.
 | --- | ---: | ---: | --- |
 | input | 16,804,107 | 100% | 58-page technical report, tagged |
 | Ghostscript `/ebook` | 4,931,396 | 29.3% | stores some of the file's lossless images as JPEG (60 → 48 non-JPEG images); strips accessibility; AGPL |
-| **picamatl defaults** (lossless-only) | **4,297,941** | **25.6%** | every image class handled; fonts subset; no encoding-class changes |
+| **picamatl defaults** | **4,297,941** | **25.6%** | every image class handled; fonts subset; no encoding-class changes |
 | picamatl `--allow-lossy` q78 | 3,254,032 | 19.4% | + explicit consent: Flate photos → JPEG (incl. masked pairs), line art auto-declined |
 | Ghostscript forced 130 DPI + DCT¹ | 3,691,333 | 22.0% | re-encodes *all* imagery incl. line art; strips accessibility; AGPL |
 | picamatl kitchen sink² | 2,945,043 | 17.5% | every opt-in flag, accessibility stripped |
@@ -445,14 +458,14 @@ What each level buys:
   annotation go. A semantic change (the output cannot be filled in or signed
   any more), never a silent data loss: a filled-in value survives only because
   the appearance stream that *showed* it became page content, and a document
-  where some value could not be preserved that way is declined whole. See
+  where some value could not be preserved that way keeps its form. See
   [Interactive forms](#interactive-forms).
 
 ### Interactive forms
 
 `--flatten-forms` (library `with_flatten_forms(true)`, **off by default**) is
-picamatl's answer to form-heavy PDFs, the one file class where pure
-lossless-only pipelines have historically had nothing to offer.
+picamatl's answer to form-heavy PDFs, where recompressing images and streams
+leaves most of the file in place.
 
 picamatl flattens under a contract instead. A field's value survives either
 because its appearance stream — the object that actually paints the value — is
@@ -462,7 +475,9 @@ the whole document declines and you get the bytes you would have got without
 the flag. Dynamic XFA / LiveCycle forms (`/NeedsRendering true`) always
 decline: their pages are a placeholder the reader builds from an XML template,
 picamatl does not render XFA, and pretending otherwise would ship a blank page.
-The full decline table is in [`docs/FORMS-PLAN.md`](docs/FORMS-PLAN.md).
+One limit: when a field shows one value and stores another, the page keeps
+what it showed and the stored value goes. The full decline table is in
+[`docs/FORMS-PLAN.md`](docs/FORMS-PLAN.md).
 
 On `corpus-expanded/irs-w2.pdf` (the official IRS Form W-2 — a *static* XFA
 form whose 568 widget annotations draw no ink at all, next to a 1.58 MB XFA
@@ -502,7 +517,7 @@ the 12 with no `/AcroForm` and the two dynamic XFA forms it declines — the
 flag is completely inert: byte-for-byte the same output with and without it.
 
 For calibration against Ghostscript's `/ebook` preset (which strips the
-structure tree and stores some images as JPEG): picamatl's lossless defaults
+structure tree and stores some images as JPEG): picamatl's defaults
 total 37.4% of input over the sixteen-file corpus below against `/ebook`'s
 40.6%, and are smaller on 7 of the 16 files. With the kitchen sink picamatl
 is smaller than `/ebook` on 12 of the 16; the exceptions are arxiv-attention
@@ -525,7 +540,7 @@ picamatl rows are cumulative consent levels:
 | Pipeline | adobe-spec | arxiv | irs-1040gi | nist-ssdf | dummy | TOTAL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | input | 22,491,828 B | 2,233,053 B | 4,434,643 B | 739,891 B | 13,264 B | 29,912,679 B |
-| **picamatl lossless** (defaults) | 30.5% | 40.9% | 58.8% | 75.2% | 93.9% | **36.6%** |
+| **picamatl** (defaults) | 30.5% | 40.9% | 58.8% | 75.2% | 93.9% | **36.6%** |
 | picamatl `--allow-lossy` | 30.5% | 40.9% | 58.8% | 75.2% | 93.9% | 36.6% |
 | + `--strip-accessibility` | 23.8% | 40.9% | 38.0% | 69.9% | 93.9% | 28.3% |
 | kitchen sink¹ | 18.9% | 28.1% | 31.3% | 47.4% | 88.6% | **22.2%** |
@@ -543,7 +558,7 @@ Reading the matrix honestly:
 
 - **At full throttle picamatl is smaller on every file** and grows none. The
   kitchen-sink run costs far more CPU (zopfli is the bulk of it; adobe-spec
-  took about 115 s on 2026-11-17 against 3.9 s at defaults), a deliberate trade
+  took 78 s against 4.8 s at defaults), a deliberate trade
   under its own flag.
 - **On this corpus `--allow-lossy` alone is a no-op**: none of the five files
   contain qualifying lossless-Flate photographic images, so the row equals
@@ -553,7 +568,7 @@ Reading the matrix honestly:
   lane on all five files.** On arxiv-attention (40.9% vs 55.5%) the kitchen
   sink goes on to 28.1%, and adding `--strip-private-data` (the consolidated
   table) to 18.1%.
-- **Since the 0.4.4 release** the lossless defaults gained the legacy-filter
+- **Since the 0.4.4 release** the defaults gained the legacy-filter
   re-store, palette-pair downsampling, the PNG row-filter choice, the
   predicted cross-reference stream, the CCITT → JBIG2 re-store and the Form
   XObject clean-up: the 0.4.4 binary takes these five files to 40.0% of
@@ -571,7 +586,7 @@ footnotes as above:
 | Pipeline | arxiv-gpt4 | census | cmyk-jpeg | irs-w2 | nist-sp800 | wiki | TOTAL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | input | 5,245,564 B | 545,684 B | 374,080 B | 2,150,352 B | 1,480,377 B | 2,196,261 B | 11,992,318 B |
-| **picamatl lossless** (defaults) | 37.9% | 51.2% | 78.1% | 63.7% | 58.0% | 44.4% | **48.0%** |
+| **picamatl** (defaults) | 37.9% | 51.2% | 78.1% | 63.7% | 58.0% | 44.4% | **48.0%** |
 | picamatl `--allow-lossy` | 31.2% | 51.2% | 78.1% | 63.7% | 57.6% | 30.8% | 42.6% |
 | + `--strip-accessibility` | 31.2% | 43.2% | 78.1% | 60.6% | 53.1% | 25.9% | 40.2% |
 | kitchen sink¹ | 16.5% | 35.9% | 67.4% | 57.4% | 39.6% | 22.7% | **30.3%** |
@@ -686,14 +701,14 @@ Picamatl exists because shelling out to `gs` was evaluated and rejected:
   Picamatl and all of its dependencies are permissively licensed.
 - **Security surface.** Ghostscript has a long CVE history of RCE via crafted
   input (`-dSAFER` escapes) — exactly the wrong tool to point at arbitrary
-  user-supplied PDFs. Picamatl is a narrow pure-Rust parser plus a JPEG codec,
+  user-supplied PDFs. Picamatl is a narrow Rust parser plus a C JPEG codec,
   wrapped in a fail-safe boundary, not a PostScript interpreter.
 - **Bundling cost.** Portable static `gs` builds and per-platform signing are
   an ongoing tax. Picamatl is a Cargo dependency with no runtime dependencies.
 - **Little size upside on the measured corpus.** On the two-page JPEG
   fixture picamatl's re-encoded JPEG payload is less than half of
   Ghostscript's at the same pixel dimensions. Against Ghostscript's
-  forced-lossy settings, picamatl's lossless defaults are smaller on 10 of the
+  forced-lossy settings, picamatl's defaults are smaller on 10 of the
   16 corpus files, and with matching consent (the kitchen sink) on every
   file except the two dynamic XFA forms, whose small Ghostscript outputs no
   longer contain the form. Against the `/ebook` preset the kitchen sink is

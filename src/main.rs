@@ -66,7 +66,7 @@ fn defaults_blurb() -> String {
 #[command(
     name = "picamatl",
     version,
-    about = "Pure-Rust PDF size optimizer: CTM-aware effective-DPI downsampling \
+    about = "PDF size optimizer: CTM-aware effective-DPI downsampling \
              with a hard fail-safe contract (never larger, never corrupt)",
     after_help = defaults_blurb(),
 )]

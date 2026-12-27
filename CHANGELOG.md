@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Damaged files that hold a single version are optimized again.** Since
   0.4.6 every file whose cross-reference data had to be rebuilt came back
-  unchanged. That now happens only when the file may hold an edited object.
+  unchanged. Files with one classic trailer and no sign of an earlier version
+  of any object are now optimized; other rebuilt files still come back
+  unchanged.
 
 ### Fixed
 

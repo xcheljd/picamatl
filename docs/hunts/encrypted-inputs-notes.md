@@ -228,4 +228,5 @@ input offset 524,288, because input and output run out in the same call. The
 table ends in a newline instead (+5 B here), which avoids the coincidence on
 this file; any large encrypted stream can still meet it.
 
-APPLE RENDERING OF THE FIXED FILES IS NOT VERIFIED until X opens them.
+Update, 2026-12-25: the fixed files were opened on an iPhone and an iPad and
+render correctly.

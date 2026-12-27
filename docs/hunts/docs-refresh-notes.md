@@ -167,3 +167,18 @@ irs-1040gi, wiki-pdf and wiki-cmyk-topic moved by at most 12 bytes.
 
 Every size lane again, Ghostscript 10.08.1. The README tables are identical to
 `32b1a0f`.
+
+## Timings and page renders, 2026-12-27 (released 0.4.8)
+
+The page-render results of 2026-11-17 all hold: irs-w2 differs on page 1 only
+(0.54% of its pixels at defaults and with `--flatten-forms`, 1.34% with the
+kitchen sink), gs `/ebook` on 11 of 11; census-brief 9 of 9 pages identical in
+all three lanes; wiki-pdf `--target-dpi 0` 0 of 28 pages differ;
+nist-sp800-63b `--figure-dpi 195` pages 1 and 26, 0.178 to 0.070 and 0.106 to
+0.046.
+
+Median of three runs (load average about 6 on 16 cores, so not a quiet
+machine): nasa 1.43 s; irs-1040gi 3.73 s, with `--figure-dpi 195` 3.97 s;
+adobe-spec 4.80 s and 4.71 s. One run: adobe-spec with the kitchen sink of the
+five-document table 78.3 s. The November timings came from a quiet machine, so
+the two sets are not a speed comparison.

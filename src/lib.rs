@@ -1,4 +1,4 @@
-//! **picamatl** — pure-Rust PDF size optimization.
+//! **picamatl** — PDF size optimization in Rust, with no Ghostscript.
 //!
 //! Named for the Nahuatl word for the fig-bark paper used in pre-Columbian
 //! Mesoamerican codices. Picamatl shrinks PDFs by downsampling over-resolution
@@ -28,8 +28,8 @@
 //! catalogs, decks, reports) exported from office suites, where embedded JPEG
 //! product photos are ~80% of file bytes — a measured sweet spot of ~130 DPI /
 //! JPEG quality 78 yields ~40-60% smaller files with no perceptible quality
-//! loss at the displayed size. Image bytes are matched within ~0.01% of
-//! Ghostscript's output via mozjpeg (optimized Huffman + trellis quantization).
+//! loss at the displayed size. JPEGs are encoded with mozjpeg, a bundled C
+//! library (optimized Huffman + trellis quantization).
 //!
 //! Strategy (lossy only on over-resolution images, never on text/vectors):
 //!   1. Walk each page's content stream, tracking the CTM, to compute the
@@ -360,7 +360,7 @@ pub struct OptimizeOptions {
     /// pixel-statistic heuristic classifies as *figure-like*: charts, graphs,
     /// and diagrams carrying rendered text, where `target_dpi` turns axis
     /// labels to mush while a photograph at the same DPI looks fine. See
-    /// [`image_is_figure_like`] for the classifier and its calibration.
+    /// `src/classify.rs` for the classifier and its calibration.
     ///
     /// This is a QUALITY knob, not a consent tier: it only ever raises the
     /// target geometry of an image the pipeline was already going to

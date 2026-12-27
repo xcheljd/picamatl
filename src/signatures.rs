@@ -26,7 +26,7 @@ use lopdf::{Document, Object, ObjectId};
 
 use crate::resolve;
 
-/// What kind of signature-bearing object [`detect_signatures`] found.
+/// What kind of signature-bearing object detection found.
 ///
 /// `#[non_exhaustive]`: shapes get added as documents in the wild demand
 /// them. Use [`SignatureKind::label`] rather than matching.

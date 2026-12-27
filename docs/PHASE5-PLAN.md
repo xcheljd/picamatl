@@ -1,8 +1,9 @@
 # Phase 5 Plan — Transparency-Aware Compression (closing the Ghostscript gap)
 
 Status: **implemented — design record, not a live plan.** D-M1, D-M2 and D-M3
-all shipped in 0.2.2 (`src/lib.rs`, on by default); D-M4 was closed without
-implementation because the measured palette-image pool was empty. Kept for the
+all shipped in 0.2.2 (`src/lib.rs`, on by default); D-M4 was first closed
+because the measured palette-image pool was empty, then reopened and shipped in
+0.4.5 for soft-masked palette images. Kept for the
 reasoning behind the eligibility rules and the shared-mask fail-safe.
 Date: 2026-08-22 (plan); shipped 2026-08-22 (0.2.2)
 Baseline evidence: NASA TM-20210010291 (16,804,107 B) head-to-head vs Ghostscript 10.07.1

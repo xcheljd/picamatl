@@ -22,13 +22,17 @@ picamatl. Every feature below is a special case of it.
    whole pipeline turns any panic (deep in a decoder, the parser, the encoder)
    into the same graceful fallback as an ordinary error: **return the input
    bytes unchanged**.
-3. **Default-inert & consent-tiered.** Defaults are lossless-only. Flags
-   explicitly opt into loss (quality, stripping, encoding-class changes). A
+3. **Consent-tiered.** Defaults may resample an image that is over-resolved
+   for its page and re-encode a JPEG as a JPEG (`--target-dpi`,
+   `--jpeg-quality`); nothing stored losslessly becomes lossy. Flags opt into
+   everything else (stripping, encoding-class changes). A
    quality knob like `--figure-dpi` only ever makes output *larger and more
    faithful* — it is not a consent tier.
 4. **Idempotence.** `optimize(optimize(x)) == optimize(x)` byte-for-byte.
    Pinned by tests; subtle breakers (masked Flate→JPEG conversions) are
-   handled in the plan logic.
+   handled in the plan logic. One known exception in 1,134 public test files:
+   a font shared by two copies of one font dictionary, only one of them drawn
+   with, is subset by the second run (17 bytes; pdf.js `issue16633.pdf`).
 5. **Verify by decode-back.** Every re-encoded candidate is decoded back and
    checked against the exact pixels handed to the encoder (geometry + channel
    count + MAD ceiling). Cross-checked against independent decoders, never the
@@ -61,7 +65,10 @@ refers to an object the cross-reference data lists as in use but lopdf
 skipped (`lost_objects`): a rewrite would lose it for good. `src/intake.rs`
 holds the doubts about a load that succeeded: cross-reference data rebuilt by
 scanning in a file that may hold two versions of an object, an unreadable update whose old copy an object stream supplied, an
-object that is only a reference, and a number too large for a double.
+object that is only a reference, a number too large for a double, and a file
+only partly encrypted. The rebuilt-xref check trusts only files with a classic
+trailer, so a damaged file with a single cross-reference stream still comes
+back unchanged.
 
 **Phase A — coalescing (pre-plan):**
 - Legacy-filter transcode (`src/legacy.rs`) — always on: streams stored with
@@ -240,8 +247,7 @@ document takes, in this order:
 
 Then, for `Reencrypt(plan)` only, `encrypt::reencrypt` encrypts the
 finished plaintext FILE, not the `Document`: lopdf's own encrypted save
-writes no object streams and re-serializes every object (undoing the
-real-literal restoration). Each indirect object keeps its bytes except its
+writes no object streams and re-serializes every object. Each indirect object keeps its bytes except its
 string tokens and stream payload (and `/Length`), replaced by what lopdf's
 `encryption::encrypt_object` makes of the parsed object; an object stream
 is encrypted as one stream; the input's `/Encrypt` dictionary is written
@@ -291,25 +297,25 @@ unchanged: a PDF/A-1 rewrite that is not strictly smaller ships the input.
 
 ## Source layout
 
-Line counts are `wc -l` at `4e85845` unless noted, and include each module's
-unit tests; those of `lib.rs` are in `tests.rs`.
+Line counts are `wc -l` at 0.4.8 and include each module's unit tests; those
+of `lib.rs` are in `tests.rs`.
 
 | File | Lines | What lives there |
 |---|---|---|
 | `src/lib.rs` | ~5.5K | The orchestrator: `OptimizeOptions`, the `plan_*` family, `try_optimize`, the fail-safe boundary, the `fuzz_api` module (`fuzzing` feature only) |
-| `src/tests.rs` | ~6.8K | Tests of the pipeline and the planners in `lib.rs`, and the PDF builders other modules' tests share (split from `lib.rs` after 0.4.7) |
-| `src/fonts.rs` | ~4.3K | Font subsetting + Type1→CFF conversion, and the PDF/A decisions (`pdfa_declined`, `pdfa1_kept`) |
+| `src/tests.rs` | ~6.8K | Tests of the pipeline and the planners in `lib.rs`, and the PDF builders other modules' tests share |
+| `src/fonts.rs` | ~4.4K | Font subsetting + Type1→CFF conversion, and the PDF/A decisions (`pdfa_declined`, `pdfa1_kept`) |
 | `src/type1.rs` | ~2.1K | Type1 interpreter |
 | `src/jpeghuff.rs` | ~1.9K | Lossless Huffman-table re-encoder |
 | `src/serialize.rs` | ~1.9K | `save_document`: the header feature floor, both save paths + the xref-stream / `ObjStm` byte-level post-passes |
-| `src/encrypt.rs` | ~1.8K | Encrypted inputs: the once-per-input decision, the input's `/Encrypt` dictionary, re-encryption of the finished file (catalog lifted out of its object stream) and its decode-back proof (added after `4e85845`) |
+| `src/encrypt.rs` | ~1.8K | Encrypted inputs: the once-per-input decision, the input's `/Encrypt` dictionary, re-encryption of the finished file (catalog lifted out of its object stream) and its decode-back proof |
 | `src/bitonal.rs` | ~1.6K | Bitonal re-encodes: strict CCITT/Flate 1-bit decode, G4 and JBIG2 candidates, the never-larger choice |
-| `src/forms.rs` | ~1.3K | Form flattening |
-| `src/formslim.rs` | ~1.3K | Form XObject overhead: the alpha-0 group-paint removal, form-dict default slimming, shared form resources, and the content operator-span lexer (added after `4e85845`) |
+| `src/forms.rs` | ~1.5K | Form flattening |
+| `src/formslim.rs` | ~1.4K | Form XObject overhead: the alpha-0 group-paint removal, form-dict default slimming, shared form resources, and the content operator-span lexer |
 | `src/cffhint.rs` | ~1.1K | Type2 hint stripping |
 | `src/signatures.rs` | ~1.1K | Digital-signature detection (`SignatureInfo`/`SignatureKind` live here; re-exported from `lib.rs`) |
 | `src/cmyk.rs` | ~1.1K | CMYK/YCCK JPEG decode/resample/encode/verify + the shared JPEG frame-header reader |
-| `src/jbig2.rs` | ~1.0K | JBIG2 generic region: T.88 MQ arithmetic encoder/decoder, templates 0-3, TPGD, AT pixels, PDF embedded-stream framing and its strict decode-back parser |
+| `src/jbig2.rs` | ~1.1K | JBIG2 generic region: T.88 MQ arithmetic encoder/decoder, templates 0-3, TPGD, AT pixels, PDF embedded-stream framing and its strict decode-back parser |
 | `src/encodings.rs` | ~0.9K | Font encoding tables, generated mechanically from ISO 32000-1 Annex D.1/D.2 plus Adobe's BSD-3-Clause Adobe Glyph List, cross-checked against Python's `cp1252`/`mac_roman` (provenance in the module header) |
 | `src/cffmerge.rs` | ~0.8K | Type1C same-family union merges |
 | `src/truetype.rs` | ~0.8K | TrueType subset cmap synthesis |
@@ -317,10 +323,10 @@ unit tests; those of `lib.rs` are in `tests.rs`.
 | `src/legacy.rs` | ~0.7K | Legacy-filter → Flate transcode: chain/parms rules, strict ASCII85/ASCIIHex/RunLength decoders |
 | `src/main.rs` | ~0.7K | CLI (every flag maps 1:1 to an `OptimizeOptions` builder method) and the atomic `--force` write |
 | `src/ccitt.rs` | ~0.6K | Strict CCITT G4 (T.6) decoder with `/EncodedByteAlign` support: own 2D line coding and bit positioning over the `fax` code tables (plus a fuzzing/test-only byte-aligned encoder) |
-| `src/placements.rs` | ~0.4K | How large every image is drawn, or that it cannot be known (added after `4e85845`) |
-| `src/intake.rs` | ~0.1K | Doubts about a document that did load (added after 0.4.5) |
-| `src/jpx.rs` | ~0.3K | Prices a JPEG 2000 payload before the decoder allocates by its headers (added after 0.4.5) |
-| `src/limits.rs` | ~0.2K | Budgets a byte cap does not cover: tokens before parsing, bytes per walk, JPEG scans and coefficients (added after `4e85845`) |
+| `src/placements.rs` | ~0.5K | How large every image is drawn, or that it cannot be known |
+| `src/intake.rs` | ~0.3K | Doubts about a document that did load |
+| `src/jpx.rs` | ~0.3K | Prices a JPEG 2000 payload before the decoder allocates by its headers |
+| `src/limits.rs` | ~0.3K | Budgets a byte cap does not cover: tokens before parsing, bytes per walk, JPEG scans and coefficients |
 | `src/lzw.rs` | ~0.4K | Strict, capped `/LZWDecode` decoder (EarlyChange 0/1) |
 | `src/deflate.rs` | ~0.2K | Deflate/inflate backends, the capped inflate, PNG row-filter codec |
 
@@ -363,7 +369,7 @@ they are one pipeline, and the pass ordering above is the reason.
 
 | Level | Flag | What it allows |
 |---|---|---|
-| Lossless defaults | — | dedup, re-deflate, Huffman re-table, subset fonts, ObjStm packing, JPEG/Flate downsample-at-target (encoding class preserved), CCITT → lossless JBIG2 (samples preserved; opt out with `--no-jbig2-bitonal-images` for readers without JBIG2) |
+| Defaults (visually faithful) | — | dedup, re-deflate, Huffman re-table, subset fonts, ObjStm packing, JPEG/Flate downsample-at-target (encoding class preserved), CCITT → lossless JBIG2 (samples preserved; opt out with `--no-jbig2-bitonal-images` for readers without JBIG2) |
 | Quality knob | `--figure-dpi` | higher target for figure-like images (never lossier) |
 | Lossy | `--allow-lossy` | Flate photos → JPEG (line-art auto-declined), JPX → DCT, CMYK requant |
 | Strips | `--strip-*` | accessibility, metadata (breaks PDF/A+UA), private data, hinting |

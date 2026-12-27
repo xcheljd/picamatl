@@ -2,8 +2,8 @@
 
 Every document the benchmark tables in the README reference, with its public
 source and SHA-256. Fetch them yourself, verify the hashes, and run
-`scripts/bench-full.sh` — every number in the README is reproducible from
-these files. None of the documents are committed to this repository.
+`scripts/bench-full.sh` — the README tables come from these files. Eight have
+stable URLs; the rest can change or move at their source, so check the hashes. None of the documents are committed to this repository.
 
 The corpus deliberately spans the classes that stress different parts of the
 pipeline: LaTeX-generated papers (arXiv), US Government forms (IRS), NIST
@@ -28,8 +28,8 @@ press-ready documents, and LiveCycle dynamic XFA forms.
 | pypdf-cmyk.pdf | 443,953 | `5a5f76a951e403a5` | pypdf project CMYK test document (github.com/py-pdf/pypdf test assets) |
 | wiki-cmyk-topic.pdf | 544,864 | `a1523c924dd35f86` | "Offset printing", Wikipedia print-to-PDF render (CC BY-SA 4.0; article authors credited in the document) |
 | wiki-pdf.pdf | 2,196,261 | `1e0a8117e12ca91f` | "Ada Lovelace - Wikipedia" print-to-PDF render (CC BY-SA 4.0) |
-| xfa_filled_imm1344e.pdf | 3,023,968 | `8313c52ea97b4990` | IRCC IMM 1344 sponsorship application, filled dynamic XFA form |
-| xfa_issue14315.pdf | 11,568 | `d039a40ea28384ba` | minimal dynamic XFA form from pikepdf issue #14315 discussion |
+| xfa_filled_imm1344e.pdf | 3,023,968 | `8313c52ea97b4990` | IRCC IMM 1344 sponsorship application, filled dynamic XFA form, from the Mozilla pdf.js test suite |
+| xfa_issue14315.pdf | 11,568 | `d039a40ea28384ba` | minimal dynamic XFA form from the Mozilla pdf.js test suite (`xfa_issue14315.pdf`) |
 
 The NASA TM-20210010291 report used in the README headline is not part of
 this corpus; it is separately downloadable from
