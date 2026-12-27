@@ -12,6 +12,7 @@
 //! rectangle, a pattern matrix or a font size), and any form no walked
 //! content draws.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -143,6 +144,8 @@ struct Walk<'a> {
     /// A pattern, Type 3 glyph, soft-mask group or appearance without
     /// `/Resources` draws XObjects: any page's names may be meant.
     unnamed_draws: bool,
+    /// Answers of `may_draw`: fonts may share one large glyph.
+    draws: RefCell<HashMap<ObjectId, bool>>,
     /// Forms walked at least once.
     walked: HashSet<ObjectId>,
     /// Forms whose images were already blocked.
@@ -323,10 +326,17 @@ impl<'a> Walk<'a> {
 
     /// Whether a content stream may hold a `Do`. Unreadable counts as yes.
     fn may_draw(&self, content: &Object) -> bool {
-        let Ok(stream) = resolve(self.doc, content).as_stream() else {
-            return false;
-        };
-        content_stream_plain(self.doc, stream).is_none_or(|b| b.windows(2).any(|w| w == b"Do"))
+        let id = content.as_reference().ok();
+        if let Some(known) = id.and_then(|id| self.draws.borrow().get(&id).copied()) {
+            return known;
+        }
+        let draws = resolve(self.doc, content).as_stream().is_ok_and(|stream| {
+            content_stream_plain(self.doc, stream).is_none_or(|b| b.windows(2).any(|w| w == b"Do"))
+        });
+        if let Some(id) = id {
+            self.draws.borrow_mut().insert(id, draws);
+        }
+        draws
     }
 
     /// Whether any of `contents` draws names that `owner` does not define.
@@ -343,26 +353,29 @@ impl<'a> Walk<'a> {
 
     /// Block the images of every content stream the page walk cannot measure.
     fn block_unwalked(&mut self) {
-        let mut roots: Vec<ObjectId> = Vec::new();
+        let mut roots: HashSet<ObjectId> = HashSet::new();
+        let mut found: Vec<ObjectId> = Vec::new();
         for (&id, obj) in &self.doc.objects {
             if let Object::Stream(s) = obj {
                 let form = matches!(s.dict.get(b"Subtype").map(|t| resolve(self.doc, t)),
                     Ok(Object::Name(n)) if n == b"Form");
                 if form && !self.walked.contains(&id) {
-                    roots.push(id);
+                    roots.insert(id);
                 }
             }
-            let named = roots.len();
-            self.unwalked_roots(obj, &mut roots);
             // Everything `unwalked_roots` adds is drawn without a caller.
-            self.unnamed_draws |= roots[named..].iter().any(|id| {
-                self.doc.get_object(*id).is_ok_and(|root| {
-                    root.as_stream().is_ok_and(|s| {
-                        !matches!(s.dict.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Image")
-                            && self.draws_unnamed(&s.dict, std::iter::once(root))
-                    })
-                })
-            });
+            self.unwalked_roots(obj, &mut found);
+            for id in found.drain(..) {
+                roots.insert(id);
+                let Ok(Object::Stream(s)) = self.doc.get_object(id) else {
+                    continue;
+                };
+                // By reference, so that `may_draw` reads it once.
+                let content = Object::Reference(id);
+                self.unnamed_draws |= !self.unnamed_draws
+                    && !matches!(s.dict.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Image")
+                    && self.draws_unnamed(&s.dict, std::iter::once(&content));
+            }
             let font = obj.as_dict().ok().filter(|d| {
                 matches!(d.get(b"Subtype").map(|s| resolve(self.doc, s)),
                     Ok(Object::Name(n)) if n == b"Type3")
@@ -380,7 +393,7 @@ impl<'a> Walk<'a> {
                 self.unnamed_draws |= self.draws_unnamed(&pattern.dict, std::iter::once(obj));
             }
         }
-        self.block_xobjects(roots);
+        self.block_xobjects(roots.into_iter().collect());
     }
 
     /// XObjects drawn from somewhere other than page content: appearance
@@ -467,6 +480,7 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
         sizes: HashMap::new(),
         blocked: HashSet::new(),
         unnamed_draws: false,
+        draws: RefCell::new(HashMap::new()),
         walked: HashSet::new(),
         block_seen: HashSet::new(),
         parsed: HashMap::new(),
@@ -494,6 +508,8 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
             }
             None => {
                 walk.block_names(&names);
+                // Finding out may have inflated up to the cap.
+                walk.bytes = walk.bytes.saturating_add(MAX_REDEFLATE_BYTES);
                 walk.bytes <= MAX_WALK_BYTES
             }
         };

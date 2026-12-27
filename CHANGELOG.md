@@ -42,6 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   headers.** Files of 5 to 12 KB could hide a JPEG's true cost behind a stray
   byte, a partial scan or a soft mask, or make the JPEG 2000 decoder
   (`--allow-lossy` only) ask for hundreds of gigabytes.
+- **Large content that a small file uses many times** (one page listing it
+  200 times, or thousands of pages, form fields or glyphs sharing it) no
+  longer exhausts memory or runs for minutes: it is read once, or within a
+  total limit.
+- **A colour or gray JPEG that is cut off is left alone.** The missing part was
+  filled with gray and saved as if it were the picture.
 
 ## [0.4.5] - 2026-12-26
 

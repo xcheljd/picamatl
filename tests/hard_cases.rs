@@ -404,7 +404,6 @@ fn returned_unchanged_within_limits(name: &str, pdf: &[u8]) -> u64 {
     peak
 }
 
-#[cfg(target_os = "linux")]
 fn one_page(doc: &mut Document, mut page: Dictionary) -> Vec<u8> {
     let pages = doc.new_object_id();
     page.set("Type", "Page");
@@ -551,4 +550,165 @@ fn parallel_jpegs_are_budgeted_by_their_own_headers() {
     assert_eq!(frames, 6);
     let (peak, _) = run_within_limits("parallel", &pdf, "");
     assert!((300..1600).contains(&peak), "peak {peak} MiB");
+}
+
+/// One large block named many times over: 200 times by one page, or once by
+/// each of 300 pages, form fields and Type 3 fonts. Read for every use, each
+/// of these ran for minutes or aborted.
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_content_is_not_read_for_every_use() {
+    const USES: usize = 300;
+    let blank = |mib: usize| deflated(b" ".repeat(mib << 20));
+    let form = |mut stream: Stream| {
+        stream.dict.set("Subtype", "Form");
+        stream
+            .dict
+            .set("BBox", vec![0.into(), 0.into(), 9.into(), 9.into()]);
+        stream
+    };
+    let widget = |ap: lopdf::ObjectId| {
+        dictionary! {
+            "Subtype" => "Widget", "FT" => "Btn", "F" => 4,
+            "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+            "AP" => dictionary! { "N" => ap },
+        }
+    };
+
+    let mut doc = Document::with_version("1.5");
+    let block = doc.add_object(blank(30));
+    let ap = doc.add_object(form(Stream::new(
+        Dictionary::new(),
+        b"0 0 9 9 re f".to_vec(),
+    )));
+    let field = doc.add_object(widget(ap));
+    let repeated = one_page(
+        &mut doc,
+        dictionary! {
+            "Contents" => vec![Object::Reference(block); 200],
+            "Annots" => vec![Object::Reference(field)],
+        },
+    );
+    let repeated = with_fields(&repeated, &[field]);
+
+    let mut doc = Document::with_version("1.5");
+    let ap = doc.add_object(form(blank(150)));
+    let fields: Vec<_> = (0..USES).map(|_| doc.add_object(widget(ap))).collect();
+    let annots: Vec<Object> = fields.iter().map(|&id| id.into()).collect();
+    let appearance = one_page(&mut doc, dictionary! { "Annots" => annots });
+    let appearance = with_fields(&appearance, &fields);
+
+    let mut doc = Document::with_version("1.5");
+    let glyph = doc.add_object(blank(150));
+    let mut fonts = Dictionary::new();
+    for n in 0..USES {
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type3", "FirstChar" => n as i64,
+            "CharProcs" => dictionary! { "a" => glyph },
+        });
+        fonts.set(format!("T{n}"), font);
+    }
+    let drawn = doc.add_object(form(Stream::new(
+        Dictionary::new(),
+        b"0 0 1 1 re f".to_vec(),
+    )));
+    let content = doc.add_object(Stream::new(Dictionary::new(), b"/X Do".to_vec()));
+    let glyphs = one_page(
+        &mut doc,
+        dictionary! {
+            "Contents" => content,
+            "Resources" => dictionary! { "Font" => fonts, "XObject" => dictionary! { "X" => drawn } },
+        },
+    );
+
+    let mut doc = Document::load_mem(&glyphs).unwrap();
+    let pages = doc
+        .catalog()
+        .unwrap()
+        .get(b"Pages")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let content = doc.add_object(blank(150));
+    let resources = doc.add_object(dictionary! { "XObject" => dictionary! { "X" => drawn } });
+    let kids: Vec<Object> = (0..USES)
+        .map(|n| {
+            doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages, "Contents" => content, "Resources" => resources,
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), (100 + n as i64).into()],
+            })
+            .into()
+        })
+        .collect();
+    let node = doc.get_object_mut(pages).unwrap().as_dict_mut().unwrap();
+    node.set("Count", USES as i64);
+    node.set("Kids", kids);
+    let mut shared_pages = Vec::new();
+    doc.save_to(&mut shared_pages).unwrap();
+
+    for (name, pdf) in [
+        ("repeated", &repeated),
+        ("appearance", &appearance),
+        ("glyphs", &glyphs),
+        ("pages", &shared_pages),
+    ] {
+        for flags in ["", "--flatten-forms"] {
+            let started = Instant::now();
+            let (peak, _) = run_within_limits(&format!("{name}{flags}"), pdf, flags);
+            assert!(peak < 600, "{name} {flags}: peak {peak} MiB");
+            // About a second in release; every use alone costs over 0.1 s.
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "{name} {flags}: {:?}",
+                started.elapsed()
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn with_fields(pdf: &[u8], fields: &[lopdf::ObjectId]) -> Vec<u8> {
+    let mut doc = Document::load_mem(pdf).unwrap();
+    let fields: Vec<Object> = fields.iter().map(|&id| id.into()).collect();
+    let form = doc.add_object(dictionary! { "Fields" => fields });
+    doc.catalog_mut().unwrap().set("AcroForm", form);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Half an RGB JPEG: libjpeg paints the rest grey, other readers do not.
+#[test]
+fn truncated_jpeg_is_left_alone() {
+    let pixels: Vec<u8> = (0..800u32 * 800 * 3)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 25) as u8)
+        .collect();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+        .encode(&pixels, 800, 800, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    for (keep, shrinks) in [(jpeg.len(), true), (jpeg.len() / 2, false)] {
+        let mut doc = Document::with_version("1.5");
+        let image = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 800, "Height" => 800,
+                "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8, "Filter" => "DCTDecode",
+            },
+            jpeg[..keep].to_vec(),
+        ));
+        let content = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"100 0 0 100 0 0 cm /I Do".to_vec(),
+        ));
+        let pdf = one_page(
+            &mut doc,
+            dictionary! {
+                "Contents" => content,
+                "Resources" => dictionary! { "XObject" => dictionary! { "I" => image } },
+            },
+        );
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        let kept = holds(&out, &jpeg[..keep]);
+        assert_eq!(kept, !shrinks, "{keep} of {} bytes", jpeg.len());
+    }
 }

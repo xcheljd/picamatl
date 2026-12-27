@@ -161,7 +161,8 @@ fn has_decode_array(dict: &lopdf::Dictionary) -> bool {
 }
 
 /// True if the payload ends with an end-of-image marker (allowing a little
-/// trailing padding, which PDF producers do emit).
+/// trailing data, and any amount of blank padding, both of which PDF
+/// producers do emit).
 ///
 /// libjpeg is deliberately lenient about truncation: it fills the missing
 /// scan with flat grey, raises a WARNING rather than an error, and hands back
@@ -170,10 +171,12 @@ fn has_decode_array(dict: &lopdf::Dictionary) -> bool {
 /// through and be replaced by a "repaired" one. Whether that is an
 /// improvement is not ours to decide — a stream that does not contain a whole
 /// image is exactly the "any uncertainty declines" case.
-fn ends_with_eoi(data: &[u8]) -> bool {
+pub(crate) fn ends_with_eoi(data: &[u8]) -> bool {
     // Enough slack for the handful of padding bytes seen in the wild, not
     // enough to accept a stream that merely happens to contain FFD9 somewhere.
     const SLACK: usize = 16;
+    let blank = |b: &&u8| matches!(**b, 0 | b'\n' | b'\r' | b' ' | 0xFF);
+    let data = &data[..data.len() - data.iter().rev().take_while(blank).count()];
     if data.len() < 4 {
         return false;
     }

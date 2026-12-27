@@ -23,8 +23,8 @@ use std::collections::{HashMap, HashSet};
 use lopdf::content::Content;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 
-use crate::limits::StrictContent;
-use crate::resolve;
+use crate::limits::{StrictContent, MAX_WALK_BYTES};
+use crate::{resolve, MAX_REDEFLATE_BYTES};
 
 /// Depth bound for the field-tree walk and the `/Parent` climb.
 const MAX_DEPTH: usize = 32;
@@ -119,6 +119,7 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
         check_xfa_mirrored(doc, resolve(doc, xfa), &scan)?;
     }
 
+    let mut appearances = Appearances::default();
     let mut pages = Vec::new();
     // Widgets whose painted appearance shows their field's value, and the
     // single-widget "fields" a page shows that `/Fields` never mentioned.
@@ -173,11 +174,8 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
                 ApSel::Decline => return None,
                 ApSel::None => None,
                 ApSel::Stream(id) => {
-                    if draws_ink(doc, id) {
-                        Some(id)
-                    } else {
-                        None
-                    }
+                    let facts = appearances.get(doc, id)?;
+                    facts.draws_ink.then_some((id, facts))
                 }
             };
 
@@ -196,23 +194,22 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
                 if appearance.is_some() {
                     return None;
                 }
-            } else if let Some(ap_id) = appearance {
+            } else if let Some((ap_id, facts)) = appearance {
                 // P1 — burn the appearance the viewer painted.
                 // D15 — an appearance with no `/Resources` of its own was
                 // resolving its names against `/AcroForm /DR`, which this pass
                 // deletes. Painting it afterwards would draw nothing where the
                 // value used to be.
-                if !appearance_is_self_contained(doc, ap_id) {
+                if !facts.self_contained {
                     return None;
                 }
                 // D16 — page content is always printed, always scaled with the
                 // page and always turned with it. A widget that is none of
                 // these (Table 165: Print unset, NoZoom, NoRotate on a turned
                 // page) has no equivalent there.
-                if draws_ink(doc, ap_id)
-                    && (flags & PRINT == 0
-                        || flags & NO_ZOOM != 0
-                        || (flags & NO_ROTATE != 0 && page_is_rotated(doc, page_id)))
+                if flags & PRINT == 0
+                    || flags & NO_ZOOM != 0
+                    || (flags & NO_ROTATE != 0 && page_is_rotated(doc, page_id))
                 {
                     return None;
                 }
@@ -231,7 +228,7 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
                     .widget_values
                     .get(&annot_id)
                     .or_else(|| own_or_inherited_value(doc, annot));
-                if shows_value(doc, annot, ap_id, value) {
+                if shows_value(doc, annot, facts, value) {
                     burned.insert(annot_id);
                 }
             }
@@ -251,7 +248,7 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
             // D13 — the splice needs a page whose content is parseable and
             // whose graphics-state stack returns to its base level, so the `q`
             // we prepend survives to be popped by the `Q` we append.
-            if has_contents && !content_is_spliceable(doc, page_id) {
+            if has_contents && !content_is_spliceable(doc, page_id, &mut appearances) {
                 return None;
             }
             // D14 — and a resource dictionary the burn names can actually be
@@ -497,7 +494,7 @@ fn check_xfa_mirrored(doc: &Document, xfa: &Object, scan: &FieldScan) -> Option<
         let bytes = resolve(doc, stream)
             .as_stream()
             .ok()?
-            .decompressed_content()
+            .decompressed_content_with_limit(MAX_REDEFLATE_BYTES)
             .ok()?;
         for (leaf, text) in datasets_leaves(&bytes)? {
             if !mirrored(&leaf, &text, scan) {
@@ -694,18 +691,60 @@ fn select_state(doc: &Document, annot: &Dictionary, states: &Dictionary) -> ApSe
     }
 }
 
-/// Whether an appearance stream contains any operator at all. An appearance
-/// whose content stream is empty is what a producer leaves behind when a
-/// widget exists only to carry a name; painting it would be a no-op and
-/// dropping it changes nothing on the page.
-fn draws_ink(doc: &Document, ap_id: ObjectId) -> bool {
-    let Ok(Object::Stream(stream)) = doc.get_object(ap_id) else {
-        return true;
-    };
-    let Ok(content) = stream.decompressed_content() else {
-        return true;
-    };
-    Content::decode_iter(&content).next().is_some()
+/// What flattening needs to know about one appearance stream.
+#[derive(Clone, Copy)]
+struct Appearance {
+    /// Contains any operator at all. An appearance whose content stream is
+    /// empty is what a producer leaves behind when a widget exists only to
+    /// carry a name; painting it would be a no-op and dropping it changes
+    /// nothing on the page.
+    draws_ink: bool,
+    /// Shows text, or draws something that may hold it.
+    shows_text: bool,
+    /// See [`names_no_resources`]; true when it has its own `/Resources`.
+    self_contained: bool,
+}
+
+/// Appearances read so far. Widgets share them, so each is read once, and
+/// together with the page content they stay within one byte budget.
+#[derive(Default)]
+struct Appearances {
+    known: HashMap<ObjectId, Appearance>,
+    bytes: usize,
+}
+
+impl Appearances {
+    /// `None` when the stream cannot be read within the budget: decline.
+    fn get(&mut self, doc: &Document, id: ObjectId) -> Option<Appearance> {
+        if let Some(known) = self.known.get(&id) {
+            return Some(*known);
+        }
+        let stream = doc.get_object(id).ok()?.as_stream().ok()?;
+        let content = stream
+            .decompressed_content_with_limit(MAX_REDEFLATE_BYTES)
+            .ok()?;
+        self.charge(content.len())?;
+        let mut facts = Appearance {
+            draws_ink: false,
+            shows_text: false,
+            self_contained: stream.dict.has(b"Resources"),
+        };
+        for op in Content::decode_iter(&content).map_while(Result::ok) {
+            facts.draws_ink = true;
+            if matches!(op.operator.as_str(), "Tj" | "TJ" | "'" | "\"" | "Do" | "BI") {
+                facts.shows_text = true;
+                break;
+            }
+        }
+        facts.self_contained = facts.self_contained || names_no_resources(&content);
+        self.known.insert(id, facts);
+        Some(facts)
+    }
+
+    fn charge(&mut self, bytes: usize) -> Option<()> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        (self.bytes <= MAX_WALK_BYTES).then_some(())
+    }
 }
 
 /// Whether painting this appearance leaves `value` readable on the page: a
@@ -715,7 +754,7 @@ fn draws_ink(doc: &Document, ap_id: ObjectId) -> bool {
 fn shows_value(
     doc: &Document,
     annot: &Dictionary,
-    ap_id: ObjectId,
+    appearance: Appearance,
     value: Option<&Object>,
 ) -> bool {
     match value {
@@ -723,19 +762,7 @@ fn shows_value(
             annot.get(b"AS").map(|s| resolve(doc, s)),
             Ok(Object::Name(shown)) if shown == state
         ),
-        Some(Object::String(..) | Object::Array(_)) => {
-            let content = doc
-                .get_object(ap_id)
-                .and_then(Object::as_stream)
-                .and_then(|s| s.decompressed_content());
-            content.is_ok_and(|content| {
-                Content::decode_iter(&content)
-                    .map_while(Result::ok)
-                    .any(|op| {
-                        matches!(op.operator.as_str(), "Tj" | "TJ" | "'" | "\"" | "Do" | "BI")
-                    })
-            })
-        }
+        Some(Object::String(..) | Object::Array(_)) => appearance.shows_text,
         _ => true,
     }
 }
@@ -751,17 +778,8 @@ fn shows_value(
 /// Only the appearance's own operators are examined; an appearance that *has*
 /// `/Resources` is trusted, including for whatever its nested forms do, which
 /// is the same trust the viewer extended before this pass ran.
-fn appearance_is_self_contained(doc: &Document, ap_id: ObjectId) -> bool {
-    let Ok(Object::Stream(stream)) = doc.get_object(ap_id) else {
-        return false;
-    };
-    if stream.dict.has(b"Resources") {
-        return true;
-    }
-    let Ok(content) = stream.decompressed_content() else {
-        return false;
-    };
-    Content::decode_iter(&content).all(|op| {
+fn names_no_resources(content: &[u8]) -> bool {
+    Content::decode_iter(content).all(|op| {
         let Ok(op) = op else { return false };
         !match op.operator.as_str() {
             // Font, XObject, ext-gstate, shading, marked-content property
@@ -943,8 +961,13 @@ fn own_or_inherited_value<'a>(doc: &'a Document, widget: &'a Dictionary) -> Opti
 /// hands `BI` back as an operator whose operands we do not model), and must
 /// leave the graphics-state stack exactly as it found it — otherwise the `q`
 /// prepended before it is not the one the appended `Q` pops.
-fn content_is_spliceable(doc: &Document, page_id: ObjectId) -> bool {
-    let bytes = doc.get_page_content(page_id);
+fn content_is_spliceable(doc: &Document, page_id: ObjectId, read: &mut Appearances) -> bool {
+    let Ok(bytes) = doc.get_page_content_with_limit(page_id, MAX_REDEFLATE_BYTES) else {
+        return false;
+    };
+    if read.charge(bytes.len()).is_none() {
+        return false;
+    }
     let Some(content) = StrictContent::new(&bytes) else {
         return false;
     };

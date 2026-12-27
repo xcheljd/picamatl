@@ -1808,6 +1808,8 @@ fn plan_dct_requant(
         // guard too, so this branch is complete as written.
         JpegRoute::Cmyk => return plan_dct_cmyk(stream, quality, px_w, px_h, true),
         JpegRoute::Decline => return None,
+        // libjpeg paints what a truncated file lacks grey; readers differ.
+        JpegRoute::GrayOrRgb if !cmyk::ends_with_eoi(&stream.content) => return None,
         JpegRoute::GrayOrRgb => {}
     }
 
@@ -1997,6 +1999,8 @@ fn plan_dct_resize_verified(
         // with the decode-back verification this function is named for.
         JpegRoute::Cmyk => return plan_dct_cmyk(stream, quality, target_w, target_h, false),
         JpegRoute::Decline => return None,
+        // libjpeg paints what a truncated file lacks grey; readers differ.
+        JpegRoute::GrayOrRgb if !cmyk::ends_with_eoi(&stream.content) => return None,
         JpegRoute::GrayOrRgb => {}
     }
     let (decoded, is_gray) = decode_jpeg(&stream.content, target_w, target_h)?;
@@ -2051,6 +2055,9 @@ fn plan_mask_resample(
     let class = classify_filter(doc, filter);
     let mask_img = match class {
         FilterClass::DctOnly => {
+            if !cmyk::ends_with_eoi(&mask_stream.content) {
+                return None;
+            }
             let (decoded, is_gray) = decode_jpeg(&mask_stream.content, target_w, target_h)?;
             // A soft mask is a one-component image; a non-gray payload behind
             // the DeviceGray declaration is a mismatch — skip the whole pair.
@@ -4038,6 +4045,8 @@ fn minify_content_streams(doc: &mut Document, backend: DeflateBackend, pdfa: boo
                 break;
             };
             let Some(bytes) = content_stream_plain(doc, stream) else {
+                // It may have been inflated up to the cap to find out.
+                total = total.saturating_add(MAX_REDEFLATE_BYTES);
                 eligible = false;
                 break;
             };

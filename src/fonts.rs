@@ -992,6 +992,11 @@ impl<'a> Walker<'a> {
                 self.abort();
                 return;
             };
+            // A page may list one stream any number of times.
+            if content.len() + bytes.len() > crate::MAX_REDEFLATE_BYTES {
+                self.abort();
+                return;
+            }
             content.extend_from_slice(&bytes);
             content.push(b'\n');
         }

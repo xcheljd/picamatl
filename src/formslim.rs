@@ -142,6 +142,7 @@ fn has_knockout_group(doc: &Document) -> bool {
 /// Any Type 3 glyph procedure that may invoke an XObject (a `Do` anywhere in
 /// its bytes, or bytes that cannot be read). Conservative by design.
 fn type3_invokes_xobject(doc: &Document) -> bool {
+    let mut seen: HashSet<ObjectId> = HashSet::new();
     for obj in doc.objects.values() {
         let Ok(font) = obj.as_dict() else { continue };
         if !matches!(font.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Type3") {
@@ -155,6 +156,10 @@ fn type3_invokes_xobject(doc: &Document) -> bool {
             continue;
         };
         for (_, proc_ref) in procs.iter() {
+            // Fonts may share a glyph; reading it once is enough.
+            if proc_ref.as_reference().is_ok_and(|id| !seen.insert(id)) {
+                continue;
+            }
             let Ok(stream) = resolve(doc, proc_ref).as_stream() else {
                 return true;
             };
