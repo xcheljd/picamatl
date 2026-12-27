@@ -92,12 +92,12 @@ document is optimized exactly as it would have been without the flag:
 
 | # | condition | why |
 | --- | --- | --- |
-| D1 | encrypted, or PDF/A-declared | same posture as every other structural pass |
+| D1 | PDF/A-declared (an encrypted input arrives decrypted and is re-encrypted on save) | same posture as every other structural pass |
 | D2 | no `/AcroForm` in the catalog | nothing to flatten; widget annots without a field tree are not guessed at |
-| D3 | `/NeedsRendering true` (catalog) | ISO 32000-1 12.7.8's marker for a **dynamic XFA** form. The static pages are a "please wait" placeholder; there is nothing to flatten and the reader builds the page from the template at view time. `xfa_filled_imm1344e.pdf` is exactly this |
-| D4 | an XFA `datasets` (or `form`) leaf carries text that the AcroForm field tree does not mirror, or `/XFA` is a single-stream XDP rather than a packet array | the data lives only in the XML, and a single-stream XDP cannot be split into packets without an XML parser picamatl is not adding. See [XFA mirroring](#xfa-mirroring) |
+| D3 | `/NeedsRendering true` (catalog) | ISO 32000-1 12.7.8's marker for a **dynamic XFA** form. The static pages are a "please wait" placeholder; there is nothing to flatten and the reader builds the page from the template at view time. `xfa_filled_imm1344e.pdf` is exactly this. Also an XFA form whose config says `dynamicRender` is `required`, or whose pages show no field at all |
+| D4 | an XFA `datasets` (or `form`) leaf carries text that the AcroForm field tree does not mirror, the packet holds data no leaf shows (below), or `/XFA` is a single-stream XDP rather than a packet array | the data lives only in the XML, and a single-stream XDP cannot be split into packets without an XML parser picamatl is not adding. See [XFA mirroring](#xfa-mirroring) |
 | D5 | `/NeedAppearances true` **and** any field has a non-empty value | the reader was told to *generate* appearances from `/V`; the stored `/AP` may be stale or missing and picamatl has no text layout engine to generate one |
-| D6 | a `/FT /Sig` field whose `/V` is a dictionary | the document carries a real signature in a form field; flattening would delete it |
+| D6 | a `/FT /Sig` field whose `/V` is a dictionary, listed in `/Fields` or not | the document carries a real signature in a form field; flattening would delete it |
 | D7 | a widget with `/OC` | visibility depends on optional-content state; burning it into the page makes it unconditional |
 | D8 | a `Hidden` or `NoView` widget that *does* draw ink | view/print divergence cannot be expressed in a page content stream |
 | D9 | a field with a non-empty value **none** of whose widgets burns an appearance | the value would vanish. This is the core data-preservation gate. Note that it is per *field*, not per widget: a radio group's unselected buttons all inherit the group's `/V` and paint nothing, and only the selected one has to burn |
@@ -131,6 +131,18 @@ element names and character data):
    value to be equivalent to `text`: a `/V` string equal to it, a `/V` name
    equal to it, or the pair (`/Off`, `"0"`) — XFA's canonical checkbox
    off-state against PDF's.
+4. Require at least as many such fields as the packet has leaves of that name:
+   three rows of data need three fields.
+
+Data the leaves do not show declines too: text beside a child element, a
+non-empty attribute inside `datasets` other than a namespace declaration or
+`xfa:dataNode`, an `xfa:data` element in a packet with another name, and a
+packet whose `/Filter` or `/DecodeParms` is a reference, which lopdf would
+hand back undecoded.
+
+Known limit: a stored appearance that shows a different value than `/V` is
+burned as the page shows it, and `/V` goes with the form. Comparing the two
+would decline every formatted date and number.
 
 `irs-w2.pdf` has 16 non-empty leaves, all `0`, all matching a `/Btn` field
 whose `/V` is `/Off` — inert by P2, so the whole XFA packet set is droppable.

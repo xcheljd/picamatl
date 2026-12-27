@@ -166,6 +166,24 @@ pub(crate) fn detect_signatures(doc: &Document) -> Vec<SignatureInfo> {
         }
     }
 
+    // Signed widgets a page shows that `/Fields` does not list. Viewers still
+    // recognise them. One the walk above reached is found again under the
+    // same object, and merged below.
+    for (_, page_id) in doc.get_pages() {
+        let annots = doc
+            .get_object(page_id)
+            .and_then(Object::as_dict)
+            .and_then(|page| page.get(b"Annots"))
+            .map(|a| resolve(doc, a))
+            .and_then(Object::as_array);
+        for annot in annots.into_iter().flatten() {
+            if annot.as_reference().is_err() {
+                continue;
+            }
+            found.extend(widget_signature(doc, annot));
+        }
+    }
+
     // Catalog /Perms: Reader usage-rights (UR3) and MDP certification grants.
     if let Some(perms) = doc
         .catalog()
@@ -222,6 +240,33 @@ pub(crate) fn detect_signatures(doc: &Document) -> Vec<SignatureInfo> {
     found.sort_by_key(|s| s.object);
     found.dedup_by(|a, b| a.object.is_some() && a.object == b.object);
     found
+}
+
+/// The signature a widget annotation stands for, with `/FT` and `/V` looked up
+/// through its `/Parent` chain.
+fn widget_signature(doc: &Document, annot: &Object) -> Option<SignatureInfo> {
+    let (mut ft, mut value) = (None, None);
+    let mut node = annot;
+    for _ in 0..SIG_MAX_DEPTH {
+        let dict = resolve(doc, node).as_dict().ok()?;
+        ft = ft.or_else(|| dict.get(b"FT").ok());
+        if value.is_none() {
+            value = dict.get(b"V").ok().map(|v| (v, node.as_reference().ok()));
+        }
+        match dict.get(b"Parent") {
+            Ok(parent) if ft.is_none() || value.is_none() => node = parent,
+            _ => break,
+        }
+    }
+    let signs = matches!(resolve(doc, ft?), Object::Name(n) if n == b"Sig" || n == b"/Sig");
+    let (value, owner) = value?;
+    let signed = resolve(doc, value)
+        .as_dict()
+        .is_ok_and(|d| d.has(b"ByteRange"));
+    (signs && signed).then(|| SignatureInfo {
+        object: value.as_reference().ok().or(owner),
+        kind: SignatureKind::Field,
+    })
 }
 
 /// One node of the `/AcroForm` field tree, with `/FT` and `/V` inherited from

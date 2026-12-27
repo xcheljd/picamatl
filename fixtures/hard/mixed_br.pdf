@@ -1,0 +1,72 @@
+%PDF-1.3
+%¿÷¢þ
+1 0 obj
+<< /AcroForm << /Fields [ 2 0 R ] /XFA [ (preamble) 3 0 R (template) 4 0 R (datasets) 5 0 R (postamble) 6 0 R ] >> /Pages 7 0 R /Type /Catalog >>
+endobj
+2 0 obj
+<< /AP << /N 8 0 R >> /F 4 /FT /Tx /Rect [ 30 200 230 220 ] /Subtype /Widget /T (name[0]) /Type /Annot /V (Ada) >>
+endobj
+3 0 obj
+<< /Length 46 >>
+stream
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+endstream
+endobj
+4 0 obj
+<< /Length 125 >>
+stream
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.0/"><subform name="form1"><field name="name"/></subform></template>
+endstream
+endobj
+5 0 obj
+<< /Length 185 >>
+stream
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form1><name>Ada</name><comments>SECRET allergy: penicillin<br/></comments></form1></xfa:data></xfa:datasets>
+endstream
+endobj
+6 0 obj
+<< /Length 10 >>
+stream
+</xdp:xdp>
+endstream
+endobj
+7 0 obj
+<< /Count 1 /Kids [ 9 0 R ] /Type /Pages >>
+endobj
+8 0 obj
+<< /BBox [ 0 0 200 20 ] /Resources << /Font << /F1 10 0 R >> >> /Subtype /Form /Type /XObject /Length 31 >>
+stream
+BT /F1 12 Tf 2 5 Td (Ada) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Annots [ 2 0 R ] /Contents 11 0 R /MediaBox [ 0 0 300 300 ] /Parent 7 0 R /Resources << /Font << /F1 10 0 R >> >> /Type /Page >>
+endobj
+10 0 obj
+<< /BaseFont /Helvetica /Subtype /Type1 /Type /Font >>
+endobj
+11 0 obj
+<< /Length 48 >>
+stream
+BT /F1 14 Tf 30 250 Td (Application form) Tj ET
+
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000176 00000 n 
+0000000306 00000 n 
+0000000402 00000 n 
+0000000578 00000 n 
+0000000814 00000 n 
+0000000874 00000 n 
+0000000933 00000 n 
+0000001105 00000 n 
+0000001253 00000 n 
+0000001324 00000 n 
+trailer << /Root 1 0 R /Size 12 /ID [<c5519f051b4ea474074994ece37f3768><c5519f051b4ea474074994ece37f3768>] >>
+startxref
+1423
+%%EOF

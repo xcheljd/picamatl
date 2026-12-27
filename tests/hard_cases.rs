@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
-use picamatl::{optimize_with_options, OptimizeOptions};
+use picamatl::{optimize_with_options, optimize_with_report, OptimizeOptions};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = format!("{}/fixtures/hard/{name}.pdf", env!("CARGO_MANIFEST_DIR"));
@@ -720,4 +720,54 @@ fn truncated_jpeg_is_left_alone() {
         let kept = holds(&out, &jpeg[..keep]);
         assert_eq!(kept, !shrinks, "{keep} of {} bytes", jpeg.len());
     }
+}
+
+/// Parts of the file are encrypted and parts are not: viewers show the plain
+/// parts as blank or disagree, and a rewrite made them all readable.
+#[test]
+fn partly_encrypted_file_is_returned_unchanged() {
+    for name in [
+        "aes_e04_add_encrypt_only_trailer",
+        "aes_e07_update_objects_in_clear",
+        "aes_e08_new_page_in_clear",
+        "rc4_e02_drop_encrypt_plain_update",
+    ] {
+        let pdf = fixture(name);
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        assert!(out == pdf, "{name} was rewritten");
+    }
+}
+
+fn flattened(name: &str) -> Document {
+    let mut options = OptimizeOptions::default();
+    options.flatten_forms = true;
+    Document::load_mem(&optimize_with_options(&fixture(name), options)).unwrap()
+}
+
+/// XFA data no field shows: behind an indirect filter, beside a child
+/// element, in an attribute, in another packet, in more rows than there are
+/// fields, or a dynamic form that does not say it is one.
+#[test]
+fn flattening_keeps_a_form_with_data_only_in_the_xfa() {
+    for name in [
+        "filt_indirect",
+        "mixed_br",
+        "attr_only",
+        "array_wholexdp",
+        "repeat_rows",
+        "dyn_no_nr",
+    ] {
+        let doc = flattened(name);
+        assert!(doc.catalog().unwrap().has(b"AcroForm"), "{name}");
+    }
+}
+
+/// `/Fields` does not list the signed widget, but viewers recognise it.
+#[test]
+fn signed_widget_outside_the_field_tree_is_seen() {
+    let name = "s13_sig_widget_not_in_fields";
+    let (_, report) = optimize_with_report(&fixture(name), OptimizeOptions::default());
+    assert_eq!(report.signatures.len(), 1);
+    let signed = |o: &Object| matches!(o, Object::Dictionary(d) if d.has(b"ByteRange"));
+    assert!(flattened(name).objects.values().any(signed));
 }

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use lopdf::encryption::decrypt_object;
 use lopdf::xref::{XrefEntry, XrefRecovery};
 use lopdf::{Document, LoadOptions, Object, ObjectStream};
 
@@ -25,6 +26,58 @@ pub(crate) fn doubtful(doc: &Document, input: &[u8]) -> bool {
         // follow it.
         matches!(obj, Object::Reference(_)) || has_infinite_real(obj)
     }) || stale_copy_loaded(doc, input)
+        || mixes_encryption(doc, input)
+}
+
+/// Whether parts of the file are encrypted and parts are not, as when a tool
+/// appends a plain update to an encrypted file. Viewers show such parts as
+/// blank, or disagree; a rewrite would make them all readable.
+fn mixes_encryption(doc: &Document, input: &[u8]) -> bool {
+    let Some(state) = doc.encryption_state.as_ref() else {
+        // Only the newest trailer counts, so an earlier one may have had it.
+        return names_encryption(input).next().is_some();
+    };
+    // RC4 turns any bytes into some others; only AES can fail.
+    if state.version() < 4 {
+        return false;
+    }
+    // lopdf keeps an object it cannot decrypt as it was. Load the file once
+    // more as if it were plain, and see what does not decrypt.
+    let mut plain = input.to_vec();
+    for at in names_encryption(input) {
+        plain[at + b"/Encryp".len()] = b'x';
+    }
+    let options = LoadOptions::with_max_decompressed_size(MAX_LOAD_STREAM_BYTES);
+    let Ok(mut raw) = Document::load_mem_with_options(&plain, options) else {
+        return true;
+    };
+    drop(plain);
+    let own = state.encrypt_object_id();
+    doc.reference_table.entries.iter().any(|(&number, entry)| {
+        let XrefEntry::Normal { generation, .. } = entry else {
+            return false;
+        };
+        let id = (number, *generation);
+        Some(id) != own
+            && raw
+                .objects
+                .get_mut(&id)
+                .is_some_and(|obj| decrypt_object(state, id, obj).is_err())
+    })
+}
+
+/// Where the key `/Encrypt` appears with a value that can be a dictionary.
+fn names_encryption(input: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    const KEY: &[u8] = b"/Encrypt";
+    let mut from = 0;
+    std::iter::from_fn(move || loop {
+        let at = find_sub(input, KEY, from)?;
+        from = at + KEY.len();
+        let value = input[from..].trim_ascii_start();
+        if value.starts_with(b"<<") || value.first().is_some_and(u8::is_ascii_digit) {
+            return Some(at);
+        }
+    })
 }
 
 /// Whether nothing in the raw file hints at a second version of any object:

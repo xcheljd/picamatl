@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`--flatten-forms` could drop XFA data that no field shows**: text beside a
+  child element, attributes, repeated rows, data in an unusual packet or
+  behind an indirect filter, and dynamic forms not marked as such. These forms
+  are now kept.
+- **A signed field missing from the form's field list** gave no warning, and
+  `--flatten-forms` removed it.
+- **Files that are only partly encrypted are left alone.** Text that viewers
+  showed as blank became visible.
 - A second run could still shave a few bytes off a subset font. The first run
   now finishes the job.
 

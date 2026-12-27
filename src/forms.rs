@@ -115,7 +115,8 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
 
     // D4 — every piece of data in the XFA XML must be mirrored by an AcroForm
     // field value, or it lives only in the XML and flattening would drop it.
-    if let Ok(xfa) = acroform.get(b"XFA") {
+    let xfa = acroform.get(b"XFA").ok();
+    if let Some(xfa) = xfa {
         check_xfa_mirrored(doc, resolve(doc, xfa), &scan)?;
     }
 
@@ -164,10 +165,15 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
             // value is its own `/V` or, since `/V` is inheritable (ISO
             // 32000-1 12.7.3.1), one held by a `/Parent` the walk also never
             // reached — a malformed tree, but the value is still data.
-            if !scan.known_widgets.contains(&annot_id)
-                && !value_is_empty(own_or_inherited_value(doc, annot))
-            {
-                orphan_valued.push(annot_id);
+            if !scan.known_widgets.contains(&annot_id) {
+                let value = own_or_inherited_value(doc, annot);
+                // D6 — only a signature field's value is a dictionary.
+                if matches!(value, Some(Object::Dictionary(_))) {
+                    return None;
+                }
+                if !value_is_empty(value) {
+                    orphan_valued.push(annot_id);
+                }
             }
 
             let appearance = match appearance_stream(doc, annot) {
@@ -266,6 +272,12 @@ pub(crate) fn plan_flatten(doc: &Document, pdfa: bool) -> Option<FlattenPlan> {
             drop_annots,
             has_contents,
         });
+    }
+
+    // D3 — an XFA form whose pages show no field at all is a dynamic one that
+    // does not say so: only the XFA holds the form.
+    if xfa.is_some() && removed_widgets.is_empty() {
+        return None;
     }
 
     // D9 / D11 — the data-preservation gate. Every field that holds a value
@@ -485,24 +497,66 @@ fn check_xfa_mirrored(doc: &Document, xfa: &Object, scan: &FieldScan) -> Option<
     let packets = xfa.as_array().ok()?;
     for pair in packets.chunks(2) {
         let [name, stream] = pair else { return None };
-        let Ok(name) = resolve(doc, name).as_str() else {
-            continue;
-        };
+        let name = resolve(doc, name).as_str().ok()?;
+        let bytes = xfa_packet(resolve(doc, stream).as_stream().ok()?)?;
         if name != b"datasets" && name != b"form" {
+            // Data under another packet's name, or a form laid out at view
+            // time (D3).
+            if holds_xfa_data(&bytes) || find(&bytes, b"dynamicRender>required", 0).is_some() {
+                return None;
+            }
             continue;
         }
-        let bytes = resolve(doc, stream)
-            .as_stream()
-            .ok()?
-            .decompressed_content_with_limit(MAX_REDEFLATE_BYTES)
-            .ok()?;
-        for (leaf, text) in datasets_leaves(&bytes)? {
+        let mut uses: HashMap<Vec<u8>, usize> = HashMap::new();
+        for (leaf, text) in datasets_leaves(&bytes, name == b"datasets")? {
             if !mirrored(&leaf, &text, scan) {
+                return None;
+            }
+            // Three rows of data need three fields to show them.
+            *uses.entry(leaf).or_default() += 1;
+        }
+        for (leaf, used) in uses {
+            if scan.values_by_name.get(&leaf).map_or(0, Vec::len) < used {
                 return None;
             }
         }
     }
     Some(())
+}
+
+/// A decoded XFA packet. lopdf returns the stored bytes for a filter it does
+/// not see, so one given by reference is a decline.
+fn xfa_packet(stream: &Stream) -> Option<Vec<u8>> {
+    let direct = |key: &[u8]| match stream.dict.get(key) {
+        Ok(Object::Reference(_)) => false,
+        Ok(Object::Array(items)) => !items.iter().any(|i| matches!(i, Object::Reference(_))),
+        _ => true,
+    };
+    if !direct(b"Filter") || !direct(b"DecodeParms") {
+        return None;
+    }
+    stream
+        .decompressed_content_with_limit(MAX_REDEFLATE_BYTES)
+        .ok()
+}
+
+/// Whether an XML packet has an element `datasets`, or `data` with a prefix
+/// (as in `xfa:data`).
+fn holds_xfa_data(xml: &[u8]) -> bool {
+    let mut from = 0;
+    while let Some(at) = find(xml, b"<", from) {
+        from = at + 1;
+        let tag = &xml[from..];
+        let end = tag
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/' | b'<'))
+            .unwrap_or(tag.len());
+        let tag = &tag[..end];
+        if tag.ends_with(b":datasets") || tag == b"datasets" || tag.ends_with(b":data") {
+            return true;
+        }
+    }
+    false
 }
 
 /// One XFA leaf value against the AcroForm field tree: at least one field with
@@ -529,7 +583,10 @@ fn mirrored(leaf: &[u8], text: &[u8], scan: &FieldScan) -> bool {
 /// prefix is stripped), decodes no entities (an entity-bearing value simply
 /// will not match a `/V` and declines), and needs neither, because all it has
 /// to answer is "does this packet carry data the AcroForm does not mirror?".
-fn datasets_leaves(xml: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+///
+/// Text beside a child element, text outside any element, and (with
+/// `is_data`) an attribute of the data have no field to be mirrored by.
+fn datasets_leaves(xml: &[u8], is_data: bool) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     struct Frame {
         name: Vec<u8>,
         text: Vec<u8>,
@@ -544,8 +601,15 @@ fn datasets_leaves(xml: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
             while i < xml.len() && xml[i] != b'<' {
                 i += 1;
             }
-            if let Some(top) = stack.last_mut() {
-                top.text.extend_from_slice(&xml[start..i]);
+            match stack.last_mut() {
+                Some(top) => top.text.extend_from_slice(&xml[start..i]),
+                None => {
+                    let text = &xml[start..i];
+                    let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
+                    if !trim(text).is_empty() {
+                        return None;
+                    }
+                }
             }
             continue;
         }
@@ -562,7 +626,10 @@ fn datasets_leaves(xml: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
         } else if xml[i..].starts_with(b"</") {
             let end = find(xml, b">", i)?;
             let frame = stack.pop()?;
-            if !frame.had_child && !frame.text.iter().all(u8::is_ascii_whitespace) {
+            if !frame.text.iter().all(u8::is_ascii_whitespace) {
+                if frame.had_child {
+                    return None;
+                }
                 out.push((frame.name, trim(&frame.text).to_vec()));
             }
             if let Some(parent) = stack.last_mut() {
@@ -572,7 +639,12 @@ fn datasets_leaves(xml: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
         } else {
             let end = tag_end(xml, i)?;
             let self_closing = xml[end - 1] == b'/';
-            let name = local_name(&xml[i + 1..if self_closing { end - 1 } else { end }]);
+            let tag = &xml[i + 1..if self_closing { end - 1 } else { end }];
+            let name = local_name(tag);
+            let in_data = name == b"data" || stack.iter().any(|f| f.name == b"data");
+            if is_data && in_data && has_data_attribute(tag) {
+                return None;
+            }
             if self_closing {
                 if let Some(parent) = stack.last_mut() {
                     parent.had_child = true;
@@ -602,6 +674,30 @@ fn tag_end(xml: &[u8], from: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Whether a start tag has a non-empty attribute other than a namespace
+/// declaration or `xfa:dataNode`, which says what kind of node it is.
+fn has_data_attribute(tag: &[u8]) -> bool {
+    let mut rest = tag;
+    while let Some(eq) = rest.iter().position(|&b| b == b'=') {
+        let name = trim(&rest[..eq]);
+        let start = name.iter().rposition(u8::is_ascii_whitespace);
+        let name = &name[start.map_or(0, |s| s + 1)..];
+        let value = rest[eq + 1..].trim_ascii_start();
+        let Some((&quote, value)) = value.split_first() else {
+            return true;
+        };
+        let Some(end) = value.iter().position(|&b| b == quote) else {
+            return true;
+        };
+        let known = name == b"xmlns" || name.starts_with(b"xmlns:") || name.ends_with(b":dataNode");
+        if !known && !trim(&value[..end]).is_empty() {
+            return true;
+        }
+        rest = &value[end + 1..];
+    }
+    false
 }
 
 /// `xfa:data foo="1"` -> `data`.
