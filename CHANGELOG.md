@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-26
+
 ### Changed
 
 - **Large page content needs far less memory.** Content streams are read one
@@ -39,9 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text field showing only its background, or a button not showing the state
   its value names. Flattening used to delete the value.
 - **JPEG and JPEG 2000 images can no longer exhaust memory through their
-  headers.** Files of 5 to 12 KB could hide a JPEG's true cost behind a stray
-  byte, a partial scan or a soft mask, or make the JPEG 2000 decoder
-  (`--allow-lossy` only) ask for hundreds of gigabytes.
+  headers.** Small files could hide a JPEG's true cost behind a stray byte, a
+  partial scan or a soft mask, or make the JPEG 2000 decoder (`--allow-lossy`
+  only) ask for hundreds of gigabytes. Progressive JPEGs above about 89
+  megapixels in colour are now left alone as well.
 - **Large content that a small file uses many times** (one page listing it
   200 times, or thousands of pages, form fields or glyphs sharing it) no
   longer exhausts memory or runs for minutes: it is read once, or within a
@@ -806,7 +809,8 @@ Releases through 0.4.0 were published under the crate name `amatl`; see the
 0.4.1 entry. 0.1.0 and 0.2.0 predate this repository's release tags, so they
 have no compare links below.
 
-[Unreleased]: https://github.com/xcheljd/picamatl/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/xcheljd/picamatl/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/xcheljd/picamatl/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/xcheljd/picamatl/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/xcheljd/picamatl/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/xcheljd/picamatl/compare/v0.4.2...v0.4.3
