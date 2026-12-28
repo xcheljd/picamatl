@@ -1253,7 +1253,7 @@ fn fonts_that_disagree_about_a_glyph_are_not_merged() {
 fn image_and_font_of_a_button_icon_stay_usable() {
     let sizes = |icon_key: Option<&str>| {
         let mut doc = Document::with_version("1.5");
-        let samples: Vec<u8> = (0..400 * 400u32).map(|i| (i * i / 977) as u8).collect();
+        let samples: Vec<u8> = (0..400 * 400u64).map(|i| (i * i / 977) as u8).collect();
         let mut image = Stream::new(
             dictionary! {
                 "Type" => "XObject", "Subtype" => "Image", "Width" => 400, "Height" => 400,
@@ -1401,6 +1401,8 @@ fn long_shared_resources_finish() {
         bodies.extend(vec![page; pages]);
         let started = Instant::now();
         run_within_limits(name, &raw_pdf(&bodies), "");
-        assert!(started.elapsed() < Duration::from_secs(30), "{name}");
+        // Debug builds are some thirty times slower.
+        let limit = if cfg!(debug_assertions) { 120 } else { 30 };
+        assert!(started.elapsed() < Duration::from_secs(limit), "{name}");
     }
 }
