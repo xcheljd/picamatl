@@ -796,3 +796,356 @@ fn damaged_index_is_repaired_only_without_edits() {
         assert!(out == pdf, "{name} was rewritten");
     }
 }
+
+/// A classic file from object bodies, numbered from 1. Object 1 is the
+/// catalog. Written by hand: lopdf would repair what these tests need broken.
+fn raw_pdf(bodies: &[&[u8]]) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.5\n".to_vec();
+    let mut rows = String::from("0000000000 65535 f \n");
+    for (i, body) in bodies.iter().enumerate() {
+        rows += &format!("{:010} 00000 n \n", pdf.len());
+        pdf.extend(format!("{} 0 obj\n", i + 1).bytes());
+        pdf.extend(*body);
+        pdf.extend(b"\nendobj\n");
+    }
+    let start = pdf.len();
+    let size = bodies.len() + 1;
+    pdf.extend(format!("xref\n0 {size}\n{rows}trailer\n<</Size {size}/Root 1 0 R>>\n").bytes());
+    pdf.extend(format!("startxref\n{start}\n%%EOF\n").bytes());
+    pdf
+}
+
+const CATALOG: &[u8] = b"<</Type/Catalog/Pages 2 0 R>>";
+const ONE_PAGE: &[u8] = b"<</Type/Pages/Kids[3 0 R]/Count 1>>";
+const PAGE: &[u8] = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>";
+
+/// Content that leaves something to win.
+fn sloppy_content(length: &str) -> Vec<u8> {
+    let mut data = b"0.50000 0.000 0.000 rg 10.000 10.000 100.000 100.000 re f\n".to_vec();
+    data.extend(b" ".repeat(2000));
+    let length = length.replace("LEN", &data.len().to_string());
+    let mut body = format!("<<{length}>>stream\n").into_bytes();
+    body.extend(data);
+    body.extend(b"\nendstream");
+    body
+}
+
+/// Without a usable `/Length` lopdf leaves the stream empty, or cuts it, and
+/// says nothing. Viewers find the end of the data themselves.
+#[test]
+fn stream_whose_length_is_unknown_is_not_emptied() {
+    for (length, rewritten) in [
+        ("/Length LEN", true),
+        ("", false),
+        ("/Length 9 0 R", false),
+        ("/Length 2 0 R", false),
+        ("/Length -1", false),
+    ] {
+        // A second page leaves work to do, so that the file is rewritten.
+        let content = sloppy_content(length);
+        let other = sloppy_content("/Length LEN");
+        let pages = b"<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>";
+        let page = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 50 50]/Contents 6 0 R>>";
+        let pdf = raw_pdf(&[CATALOG, pages, PAGE, &content, page, &other]);
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        assert_eq!(out != pdf, rewritten, "{length}");
+    }
+}
+
+/// lopdf numbers pages by their place in the tree, and a page with two places
+/// took the number of another.
+#[test]
+fn page_listed_twice_does_not_replace_another() {
+    let content = sloppy_content("/Length LEN");
+    let page = PAGE;
+    for (kids, rewritten) in [("3 0 R 5 0 R", true), ("3 0 R 5 0 R 3 0 R", false)] {
+        let count = kids.matches('R').count();
+        let pages = format!("<</Type/Pages/Kids[{kids}]/Count {count}>>");
+        let other: &[u8] = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 50 50]>>";
+        let pdf = raw_pdf(&[CATALOG, pages.as_bytes(), page, &content, other]);
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        assert_eq!(out != pdf, rewritten, "{kids}");
+    }
+}
+
+/// An update cut short in the middle, whose own data holds the word that
+/// ends a finished one.
+#[test]
+fn unfinished_update_holding_startxref_is_left_alone() {
+    let content = sloppy_content("/Length LEN");
+    let whole = raw_pdf(&[CATALOG, ONE_PAGE, PAGE, &content]);
+    assert!(optimize_with_options(&whole, OptimizeOptions::default()) != whole);
+    for data in ["startxref", "startxref\n12\n"] {
+        let mut pdf = whole.clone();
+        let body = format!("4 0 obj\n<</Length {}>>stream\n{data}", data.len());
+        pdf.extend(body.bytes());
+        pdf.extend(b"\nendstream\nendobj\n");
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        assert!(out == pdf, "{data}");
+    }
+}
+
+/// The strips are the only work, and the data also sits in nested
+/// dictionaries. A font someone named `/Metadata` is no metadata.
+#[test]
+fn strips_run_alone_and_reach_nested_dictionaries() {
+    let xmp = b"<</Type/Metadata/Subtype/XML/Length 1500>>stream\n";
+    let xmp = [
+        xmp.as_slice(),
+        &b"SECRET ".repeat(215)[..1500],
+        b"\nendstream",
+    ]
+    .concat();
+    let page = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Metadata 4 0 R\
+        /Resources<</Font<</Metadata 5 0 R>>/Properties<</MC0<</Metadata 4 0 R>>>>>>\
+        /PieceInfo<</App<</Private(SECRET)>>>>>>";
+    let font = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>";
+    let pdf = raw_pdf(&[CATALOG, ONE_PAGE, page, &xmp, font]);
+    let mut options = OptimizeOptions::default().with_pack_object_streams(false);
+    assert!(optimize_with_options(&pdf, options) == pdf);
+    options.strip_metadata = true;
+    let out = optimize_with_options(&pdf, options);
+    assert!(!holds(&out, b"SECRET SECRET") && holds(&out, b"/PieceInfo"));
+    assert!(holds(&out, b"/Helvetica"));
+    options.strip_private_data = true;
+    let out = optimize_with_options(&pdf, options);
+    assert!(!holds(&out, b"SECRET") && !holds(&out, b"/PieceInfo"));
+    assert!(optimize_with_options(&out, options) == out);
+}
+
+/// Bookmarks and links may point into the structure tree, which kept all of
+/// it, alternate texts included. The ordinary destination stays.
+#[test]
+fn stripping_accessibility_removes_links_into_the_structure_tree() {
+    let catalog = b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 6 0 R/Outlines 4 0 R>>";
+    let page = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[<</Type/Annot\
+        /Subtype/Link/Rect[0 0 9 9]/A<</S/GoTo/D[3 0 R/Fit]/SD[7 0 R/Fit]>>>>]>>";
+    let pdf = raw_pdf(&[
+        catalog,
+        ONE_PAGE,
+        page,
+        b"<</Type/Outlines/First 5 0 R/Last 5 0 R/Count 1>>",
+        b"<</Title(One)/Parent 4 0 R/Dest[3 0 R/Fit]/SE 7 0 R>>",
+        b"<</Type/StructTreeRoot/K 7 0 R>>",
+        b"<</Type/StructElem/S/Figure/P 6 0 R/Alt(SECRET)>>",
+    ]);
+    let mut options = OptimizeOptions::default().with_pack_object_streams(false);
+    options.strip_accessibility = true;
+    let out = optimize_with_options(&pdf, options);
+    assert!(!holds(&out, b"SECRET") && !holds(&out, b"StructElem"));
+    assert!(holds(&out, b"/GoTo") && holds(&out, b"/Dest"));
+}
+
+/// One Type0 font per entry of `maps`, all over one font program, shown on
+/// one page. A map stream of `None` is `/Identity`.
+fn cid_fonts(
+    doc: &mut Document,
+    maps: &[Option<lopdf::ObjectId>],
+) -> (Dictionary, lopdf::ObjectId) {
+    let program = std::fs::read("fixtures/fonts/NotoSans-Regular.ttf").unwrap();
+    let program = doc.add_object(Stream::new(Dictionary::new(), program));
+    let mut fonts = Dictionary::new();
+    let mut show = b"BT ".to_vec();
+    for (i, map) in maps.iter().enumerate() {
+        let descriptor = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor", "FontName" => "Noto", "Flags" => 4, "FontFile2" => program,
+        });
+        let mut descendant = dictionary! {
+            "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "Noto",
+            "CIDSystemInfo" => dictionary! {
+                "Registry" => Object::string_literal("Adobe"),
+                "Ordering" => Object::string_literal("Identity"), "Supplement" => 0,
+            },
+            "FontDescriptor" => descriptor,
+        };
+        match map {
+            Some(id) => descendant.set("CIDToGIDMap", *id),
+            None => descendant.set("CIDToGIDMap", "Identity"),
+        }
+        let descendant = doc.add_object(descendant);
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "Noto",
+            "Encoding" => "Identity-H", "DescendantFonts" => vec![descendant.into()],
+        });
+        fonts.set(format!("F{i}"), font);
+        show.extend(format!("/F{i} 20 Tf 9 9 Td <0024> Tj ").bytes());
+    }
+    show.extend(b"ET");
+    let content = doc.add_object(Stream::new(Dictionary::new(), show));
+    (fonts, content)
+}
+
+/// Text typed into a field later, or on a page a script shows later, needs
+/// letters no page shows now.
+#[test]
+fn fonts_of_field_resources_and_page_templates_stay_whole() {
+    for case in ["plain", "field", "template"] {
+        let mut doc = Document::with_version("1.5");
+        let (fonts, content) = cid_fonts(&mut doc, &[None]);
+        let field = dictionary! { "DR" => dictionary! { "Font" => fonts.clone() } };
+        let pdf = one_page(
+            &mut doc,
+            dictionary! { "Contents" => content, "Resources" => dictionary! { "Font" => fonts } },
+        );
+        let mut doc = Document::load_mem(&pdf).unwrap();
+        match case {
+            "field" => {
+                let field = doc.add_object(field);
+                let form = dictionary! { "Fields" => vec![field.into()] };
+                doc.catalog_mut().unwrap().set("AcroForm", form);
+            }
+            "template" => {
+                let page = doc.get_pages()[&1];
+                let names = vec![Object::string_literal("T"), page.into()];
+                let tree = dictionary! { "Templates" => dictionary! { "Names" => names } };
+                doc.catalog_mut().unwrap().set("Names", tree);
+            }
+            _ => {}
+        }
+        let mut pdf = Vec::new();
+        doc.save_to(&mut pdf).unwrap();
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        assert_eq!(out.len() < 20_000, case == "plain", "{case}: {}", out.len());
+    }
+}
+
+/// Small files that asked for gigabytes or for minutes: one large stream
+/// decoded again for every font, tables whose parts overlap, short glyphs
+/// that all call one long subroutine.
+#[cfg(target_os = "linux")]
+#[test]
+fn fonts_sharing_large_data_are_bounded() {
+    let mut doc = Document::with_version("1.5");
+    let map = doc.add_object(deflated(vec![0; 60 << 20]));
+    let (fonts, content) = cid_fonts(&mut doc, &[Some(map); 200]);
+    let page =
+        dictionary! { "Contents" => content, "Resources" => dictionary! { "Font" => fonts } };
+    let (peak, _) = run_within_limits("cid-map", &one_page(&mut doc, page), "");
+    assert!(peak < 600, "map: peak {peak} MiB");
+
+    let mut doc = Document::with_version("1.5");
+    let mut program = deflated(vec![0; 60 << 20]);
+    program.dict.set("Subtype", "Type1C");
+    let program = doc.add_object(program);
+    for _ in 0..200 {
+        let descriptor = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor", "FontName" => "F", "FontFile3" => program,
+        });
+        doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "F", "FirstChar" => 0,
+            "Encoding" => "WinAnsiEncoding", "Widths" => vec![0.into()],
+            "FontDescriptor" => descriptor,
+        });
+    }
+    let content = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+    let pdf = one_page(&mut doc, dictionary! { "Contents" => content });
+    let peak = returned_unchanged_within_limits("type1c", &pdf);
+    assert!(peak < 600, "program: peak {peak} MiB");
+
+    returned_unchanged_within_limits("cmap", &fixture("cmap_overlap"));
+    let (peak, _) = run_within_limits("hints", &fixture("hint_trace"), "--strip-hinting");
+    assert!(peak < 600, "hints: peak {peak} MiB");
+}
+
+/// The same for the structure of the file: chains of duplicates that merge
+/// one link at a time, one long array named by many objects, and pages that
+/// share a long list of empty streams.
+#[cfg(target_os = "linux")]
+#[test]
+fn long_chains_and_shared_lists_finish() {
+    let empty: &[u8] = b"<</Length 0>>stream\n\nendstream";
+    let page: &[u8] = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/X 4 0 R/Y 5 0 R>>";
+    const LINKS: usize = 20_000;
+    let mut chain: Vec<Vec<u8>> = vec![CATALOG.to_vec(), ONE_PAGE.to_vec(), page.to_vec()];
+    // Two interleaved chains that end alike.
+    chain.extend((4..4 + 2 * LINKS).map(|n| format!("<</N {} 0 R>>", n + 2).into_bytes()));
+    chain.extend([b"<</E 1>>".to_vec(), b"<</E 1>>".to_vec()]);
+
+    let mut kids: Vec<Vec<u8>> = vec![CATALOG.to_vec(), ONE_PAGE.to_vec(), page.to_vec()];
+    kids.push([b"[".as_slice(), &b"<</K 5 0 R>>".repeat(50_000), b"]"].concat());
+    kids.push([b"[".as_slice(), &b"6 0 R ".repeat(200_000), b"]"].concat());
+    kids.push(b"<</Z 1>>".to_vec());
+
+    let mut lists: Vec<Vec<u8>> = vec![CATALOG.to_vec()];
+    let refs: String = (5..2005).map(|n| format!("{n} 0 R ")).collect();
+    lists.push(format!("<</Type/Pages/Kids[{refs}]/Count 2000>>").into_bytes());
+    lists.push(empty.to_vec());
+    lists.push([b"[".as_slice(), &b"3 0 R ".repeat(20_000), b"]"].concat());
+    let page = b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 4 0 R>>";
+    lists.extend(vec![page.to_vec(); 2000]);
+
+    for (name, bodies) in [("chain", chain), ("kids", kids), ("lists", lists)] {
+        let bodies: Vec<&[u8]> = bodies.iter().map(Vec::as_slice).collect();
+        run_within_limits(name, &raw_pdf(&bodies), "");
+    }
+}
+
+/// Object streams that a search of the raw file does not recognise, and the
+/// word alone, over and over.
+#[cfg(target_os = "linux")]
+#[test]
+fn object_streams_are_counted_however_they_are_written() {
+    let mut payload = b"900 0 [".to_vec();
+    payload.extend(b"1 ".repeat(15 << 20));
+    payload.push(b']');
+    let data = deflated(payload).content;
+    let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+    for (name, keys, data) in [
+        (
+            "parms",
+            "/Type/ObjStm/Filter/FlateDecode/DecodeParms<</Predictor 1>>",
+            &data[..],
+        ),
+        ("name", "/Type/Obj#53tm/Filter/FlateDecode", &data[..]),
+        (
+            "hex",
+            "/Type/ObjStm/Filter[/ASCIIHexDecode/FlateDecode]",
+            hex.as_bytes(),
+        ),
+    ] {
+        let mut body = format!("<<{keys}/N 1/First 6/Length {}>>stream\n", data.len()).into_bytes();
+        body.extend(data);
+        body.extend(b"\nendstream");
+        let peak =
+            returned_unchanged_within_limits(name, &raw_pdf(&[CATALOG, ONE_PAGE, PAGE, &body]));
+        assert!(peak < 600, "{name}: peak {peak} MiB");
+    }
+    let words = [
+        b"%PDF-1.5\n".as_slice(),
+        &b"1 0 obj/ObjStm ".repeat(400_000),
+    ]
+    .concat();
+    returned_unchanged_within_limits("words", &words);
+}
+
+/// A damaged file whose indexes each call millions of objects deleted.
+#[cfg(target_os = "linux")]
+#[test]
+fn deletions_in_many_indexes_are_bounded() {
+    let rows = deflated(vec![0; 30 << 20]).content;
+    let index = |first: usize| {
+        let mut body = format!(
+            "<</Type/XRef/W[1 0 0]/Index[{first} {}]/Size 9/Root 1 0 R/Filter/FlateDecode/Length {}>>stream\n",
+            30 << 20,
+            rows.len()
+        )
+        .into_bytes();
+        body.extend(&rows);
+        body.extend(b"\nendstream");
+        body
+    };
+    let indexes: Vec<Vec<u8>> = (1..6).map(|n| index(n << 25)).collect();
+    let content = sloppy_content("/Length LEN");
+    let mut bodies: Vec<&[u8]> = vec![CATALOG, ONE_PAGE, PAGE, &content];
+    bodies.extend(indexes.iter().map(Vec::as_slice));
+    let mut pdf = raw_pdf(&bodies);
+    let table = pdf.windows(5).rposition(|w| w == b"xref\n").unwrap();
+    let table = pdf[..table]
+        .windows(5)
+        .rposition(|w| w == b"xref\n")
+        .unwrap_or(table);
+    pdf.truncate(table);
+    pdf.extend(b"startxref\n7\n%%EOF\n");
+    let (peak, _) = run_within_limits("indexes", &pdf, "");
+    assert!(peak < 600, "peak {peak} MiB");
+}

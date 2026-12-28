@@ -694,3 +694,113 @@ fn force_keeps_permissions_and_symlinks() {
     assert_eq!(left.len(), 2, "only the planted links remain: {left:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Fresh directory `name` holding `files`: a copy of the sample each.
+fn folder(name: &str, files: &[&str]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("picamatl-cli-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in files {
+        std::fs::copy("fixtures/sample.pdf", dir.join(file)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn a_batch_never_writes_over_another_input() {
+    let dir = folder("inputs", &["report.pdf", "report-small.pdf"]);
+    // The spelling the documentation uses, with a space.
+    let out = picamatl()
+        .arg(&dir)
+        .args(["--suffix", "-small"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("report-small.pdf is another input"), "{err}");
+    let original = std::fs::read("fixtures/sample.pdf").unwrap();
+    assert!(std::fs::read(dir.join("report-small.pdf")).unwrap() == original);
+    assert!(
+        dir.join("report-small-small.pdf").is_file(),
+        "the other file is still done"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn two_inputs_never_share_an_output() {
+    let dir = folder("twins", &["a.pdf", "a.PDF"]);
+    let out = picamatl()
+        .arg(&dir)
+        .arg("--output-dir")
+        .arg(dir.join("out"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("already holds the output of another input"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn another_spelling_of_the_input_still_needs_force() {
+    let dir = folder("spelling", &["a.pdf"]);
+    let original = std::fs::read(dir.join("a.pdf")).unwrap();
+    let run = |args: &[&str]| picamatl().current_dir(&dir).args(args).output().unwrap();
+    for args in [["a.pdf", "-o", "./a.pdf"], ["a.pdf", "--output-dir", "."]] {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(
+            std::fs::read(dir.join("a.pdf")).unwrap() == original,
+            "{args:?}"
+        );
+    }
+    assert!(run(&["a.pdf", "-o", "./a.pdf", "--force"]).status.success());
+    assert!(std::fs::read(dir.join("a.pdf")).unwrap() != original);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn full_stderr_long_names_and_pipes_do_not_stop_the_work() {
+    let long = "x".repeat(245) + ".pdf";
+    let dir = folder("odd", &["a.pdf", &long]);
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out_dir = dir.join("out");
+    let run = picamatl()
+        .arg(&dir)
+        .arg("--output-dir")
+        .arg(&out_dir)
+        .stderr(full)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{:?}", run.status);
+    assert!(out_dir.join("a.pdf").is_file() && out_dir.join(&long).is_file());
+
+    let run = picamatl()
+        .arg(dir.join("a.pdf"))
+        .args(["-o", "/dev/stdout"])
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    assert!(run.stdout.starts_with(b"%PDF-"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A copy still holds what a strip was to remove, so the run says so.
+#[test]
+fn a_strip_that_could_not_run_is_reported() {
+    let dir = folder("strip", &[]);
+    let input = dir.join("broken.pdf");
+    std::fs::write(&input, b"%PDF-1.4\nnothing").unwrap();
+    let (err, _) = run_on(&input, &dir.join("out.pdf"), &["--strip-metadata"]);
+    assert!(err.contains("still holds everything"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
