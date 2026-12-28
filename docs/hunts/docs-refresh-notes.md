@@ -182,3 +182,8 @@ machine): nasa 1.43 s; irs-1040gi 3.73 s, with `--figure-dpi 195` 3.97 s;
 adobe-spec 4.80 s and 4.71 s. One run: adobe-spec with the kitchen sink of the
 five-document table 78.3 s. The November timings came from a quiet machine, so
 the two sets are not a speed comparison.
+
+## Refresh of 2026-12-27, 0.4.9 (`0746918`)
+
+Every size lane again, Ghostscript 10.08.1. The README tables are identical to
+`08f93ef`. Timings and page renders were not repeated; they are those of 0.4.8.

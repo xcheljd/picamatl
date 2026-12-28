@@ -378,7 +378,7 @@ every other message it emits; stdout carries only `--help` and `--version`.
 ## Measured results
 
 All sizes in this section were measured on 2026-12-27 with a release build of
-`08f93ef` and Ghostscript 10.08.1. Timings and page-render comparisons were
+`0746918` and Ghostscript 10.08.1. Timings and page-render comparisons were
 redone the same day with the released 0.4.8, on a 16-core desktop in normal
 use, so expect the timings to vary by some 10%. The commands are in
 [`docs/hunts/docs-refresh-notes.md`](docs/hunts/docs-refresh-notes.md).
@@ -533,7 +533,7 @@ picamatl makes only with consent.
 The differentiators are the CTM-aware placement analysis, the fail-safe
 contract, and the license.
 
-### Five-document public corpus — full matrix (2026-12-27, `08f93ef`)
+### Five-document public corpus — full matrix (2026-12-27, `0746918`)
 
 A five-file public corpus covering a 756-page technical spec, an arXiv paper,
 a 126-page IRS tax guide, an SSD framework document, and a tiny synthetic
@@ -636,7 +636,7 @@ Findings from this sweep:
   provenance unless explicitly stripped, and preserves accessibility by
   default.
 
-### Sixteen-document consolidated matrix (2026-12-27, `08f93ef`)
+### Sixteen-document consolidated matrix (2026-12-27, `0746918`)
 
 The full corpus — both earlier sweeps plus the XFA fixtures added with
 `--flatten-forms`. Kitchen sink now includes `--strip-private-data`
