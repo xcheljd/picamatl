@@ -1798,4 +1798,91 @@ pub(crate) mod tests {
             b"<</T(/Length 12)/Length 7>>"
         );
     }
+
+    fn saved(doc: &mut Document) -> Vec<u8> {
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    /// Encrypt `pdf` under one AES-128 crypt filter called `name`, letting
+    /// `edit` change the `/Encrypt` dictionary before the file is written.
+    fn encrypt_with(pdf: &[u8], name: &str, edit: impl FnOnce(&mut Dictionary)) -> Vec<u8> {
+        let mut doc = Document::load_mem(pdf).unwrap();
+        let id = Object::string_literal("picamatl-enc-fixture");
+        doc.trailer.set("ID", vec![id.clone(), id]);
+        let filter: Arc<dyn lopdf::encryption::crypt_filters::CryptFilter> =
+            Arc::new(Aes128CryptFilter);
+        let state = EncryptionState::try_from(EncryptionVersion::V4 {
+            document: &doc,
+            encrypt_metadata: true,
+            crypt_filters: BTreeMap::from([(name.as_bytes().to_vec(), filter)]),
+            stream_filter: name.as_bytes().to_vec(),
+            string_filter: name.as_bytes().to_vec(),
+            owner_password: "owner",
+            user_password: "",
+            permissions: restricted(),
+        })
+        .unwrap();
+        doc.encrypt(&state).unwrap();
+        let encrypt = doc.trailer.get(b"Encrypt").unwrap().as_reference().unwrap();
+        edit(doc.get_dictionary_mut(encrypt).unwrap());
+        saved(&mut doc)
+    }
+
+    fn assert_returned_unchanged(input: &[u8]) {
+        assert!(
+            Document::load_mem(input).unwrap().was_encrypted(),
+            "premise: it opens with the empty password"
+        );
+        let out = optimize_with_options(input, OptimizeOptions::default());
+        assert!(out == input, "rewritten");
+    }
+
+    #[test]
+    fn an_unknown_encryption_key_is_returned_unchanged() {
+        let plain = rewritable_pdf();
+        let control = encrypt_with(&plain, "StdCF", |_| {});
+        let out = optimize_with_options(&control, OptimizeOptions::default());
+        assert!(out.len() < control.len(), "premise: otherwise rewritten");
+        let input = encrypt_with(&plain, "StdCF", |d| d.set("Novelty", 1));
+        assert_returned_unchanged(&input);
+    }
+
+    /// `Identity` is the reserved name for no encryption; a file that defines
+    /// a cipher under it can be read either way.
+    #[test]
+    fn a_crypt_filter_named_identity_is_returned_unchanged() {
+        assert_returned_unchanged(&encrypt_with(&rewritable_pdf(), "Identity", |_| {}));
+    }
+
+    #[test]
+    fn a_stream_with_its_own_crypt_filter_is_returned_unchanged() {
+        let mut doc = Document::load_mem(&rewritable_pdf()).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let extra = doc.add_object(lopdf::Stream::new(
+            dictionary! { "Filter" => vec!["Crypt".into()] },
+            b"left in the clear".to_vec(),
+        ));
+        doc.get_dictionary_mut(page).unwrap().set("Extra", extra);
+        let input = encrypt_pdf(&saved(&mut doc), Variant::R4Aes, "");
+        assert_returned_unchanged(&input);
+    }
+
+    /// Older handlers derive the file key from the first `/ID` string, so a
+    /// file that lost it could no longer be opened.
+    #[test]
+    fn a_finished_file_with_another_id_is_not_encrypted() {
+        let input = encrypt_pdf(&rewritable_pdf(), Variant::R6, "");
+        let plan = plan_of(&input);
+        let same = packed_plain(&input, 65_535);
+        assert!(
+            reencrypt(&same, &plan, DeflateBackend::Zlib).is_some(),
+            "premise"
+        );
+        let mut doc = Document::load_mem(&same).unwrap();
+        let other = Object::string_literal("another id");
+        doc.trailer.set("ID", vec![other.clone(), other]);
+        assert!(reencrypt(&saved(&mut doc), &plan, DeflateBackend::Zlib).is_none());
+    }
 }

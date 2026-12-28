@@ -399,6 +399,8 @@ pub(crate) fn plan_dct_cmyk(
     };
 
     let out = encode_cmyk_jpeg(&resized, quality)?;
+    #[cfg(test)]
+    let out = crate::tests::faulty("cmyk", out);
 
     // Same idempotence guard as the RGB requant path: byte-identical
     // quantization tables mean the source is ALREADY at this quality and a
@@ -1061,5 +1063,16 @@ print("djpeg sizes", len(ra), len(rb))
             .status()
             .expect("run python3");
         assert!(status.success(), "cross-decoder check failed");
+    }
+
+    #[test]
+    fn a_cmyk_jpeg_that_does_not_decode_back_is_dropped() {
+        let stream = Stream::new(
+            dictionary! { "Filter" => "DCTDecode" },
+            jpeg_fixture("cmyk_large.jpg"),
+        );
+        let plan = || plan_dct_cmyk(&stream, 50, 260, 195, false);
+        assert!(plan().is_some(), "premise: the image is re-encoded");
+        assert!(crate::tests::with_fault("cmyk", b"not a jpeg", plan).is_none());
     }
 }

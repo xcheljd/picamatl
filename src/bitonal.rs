@@ -260,6 +260,8 @@ fn plan_one(doc: &Document, id: ObjectId, targets: BitonalTargets) -> Option<Bit
     };
     if pick_g4 {
         let g4 = g4?;
+        #[cfg(test)]
+        let g4 = crate::tests::faulty("g4", g4);
         // Decode-back verification: the replacement ships only if decoding it
         // under the exact `/DecodeParms` we will write reproduces the source
         // samples bit-for-bit. Turns any encoder defect into a skip, never a
@@ -1623,5 +1625,52 @@ mod tests {
             let pdf = bitonal_pdf(d, garbage.clone());
             assert_eq!(optimize_with_options(&pdf, OptimizeOptions::default()), pdf);
         }
+    }
+
+    fn plan_for(pdf: &[u8], g4: bool) -> Option<BitonalReplacement> {
+        let doc = Document::load_mem(pdf).unwrap();
+        let (&id, _) = doc
+            .objects
+            .iter()
+            .find(|(_, o)| o.as_stream().is_ok_and(|s| s.dict.has(b"Width")))
+            .unwrap();
+        plan_one(&doc, id, BitonalTargets { g4, jbig2: !g4 })
+    }
+
+    #[test]
+    fn a_g4_candidate_no_smaller_than_the_stored_stream_is_not_planned() {
+        let g4 = g4_of(&doc_rows(W, 256));
+        let pdf = bitonal_pdf(
+            image_dict(W, 256, "CCITTFaxDecode", Some(g4_parms(W, 256))),
+            g4,
+        );
+        assert!(plan_for(&pdf, true).is_none());
+    }
+
+    #[test]
+    fn a_g4_stream_that_does_not_decode_back_is_dropped() {
+        let samples = pack_samples(&doc_rows(W, 256), false);
+        let flate = deflate_level9(&samples).unwrap();
+        let pdf = bitonal_pdf(image_dict(W, 256, "FlateDecode", None), flate);
+        assert!(plan_for(&pdf, true).is_some(), "premise: G4 wins");
+        let broken = crate::tests::with_fault("g4", b"not g4", || plan_for(&pdf, true));
+        assert!(broken.is_none());
+    }
+
+    /// Each of these says something about the CCITT data that the strict
+    /// decoder does not honour, so the image is not re-encoded from it.
+    #[test]
+    fn doubtful_ccitt_parameters_are_skipped() {
+        let g4 = g4_of(&doc_rows(W, 256));
+        let planned = |key: &str, value: Object| {
+            let mut parms = g4_parms(W, 256);
+            parms.set(key, value);
+            let dict = image_dict(W, 256, "CCITTFaxDecode", Some(parms));
+            plan_for(&bitonal_pdf(dict, g4.clone()), false).is_some()
+        };
+        assert!(planned("Rows", 256.into()), "premise: otherwise planned");
+        assert!(!planned("Rows", 255.into()));
+        assert!(!planned("EndOfBlock", false.into()));
+        assert!(!planned("DamagedRowsBeforeError", 1.into()));
     }
 }

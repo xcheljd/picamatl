@@ -1841,6 +1841,8 @@ fn plan_dct_requant(
     };
 
     let out = encode_jpeg(img, is_gray, quality)?;
+    #[cfg(test)]
+    let out = tests::faulty("dct", out);
 
     // Exact idempotence guard (Phase 7 measurement): if the source's
     // quantization tables are byte-identical to the candidate's, the payload
@@ -2110,6 +2112,8 @@ fn plan_mask_resample(
     let resized = mask_img.resize_exact(target_w, target_h, image::imageops::FilterType::Triangle);
     let raw = resized.into_luma8().into_raw();
     let out = deflate_level9(&raw)?;
+    #[cfg(test)]
+    let out = tests::faulty("mask", out);
 
     // Mask decode-back verification (hard rule): the candidate must inflate
     // back to EXACTLY target_w*target_h gray samples, byte-identical to the
@@ -4077,6 +4081,8 @@ fn replan_content(
     if encoded.len() >= plain_stored {
         return None;
     }
+    #[cfg(test)]
+    let encoded = tests::faulty("minify", encoded);
     let reparsed = limits::StrictContent::new(&encoded)?;
     let mut reparsed = reparsed.ops();
     if !operations_equivalent(original.ops(), reparsed.by_ref()) || !reparsed.complete() {
@@ -5297,6 +5303,8 @@ fn page_content_ids(doc: &Document) -> HashSet<ObjectId> {
 fn replan_deflate(content: &[u8], backend: DeflateBackend) -> Option<Vec<u8>> {
     let plain = inflate_capped(content, MAX_REDEFLATE_BYTES)?;
     let out = deflate_backend(&plain, backend)?;
+    #[cfg(test)]
+    let out = tests::faulty("redeflate", out);
     if out.len() >= content.len() {
         return None;
     }

@@ -338,6 +338,8 @@ fn try_compress_xref_stream(out: &[u8], backend: DeflateBackend) -> Option<Vec<u
     }
 
     let deflated = deflate_backend(content, backend)?;
+    #[cfg(test)]
+    let deflated = crate::tests::faulty("xref", deflated);
     if deflated.len() >= content.len() {
         return None; // never-larger, per the crate contract
     }
@@ -1169,6 +1171,18 @@ mod tests {
                 "malformed input must pass through untouched"
             );
         }
+    }
+
+    #[test]
+    fn an_xref_stream_that_does_not_inflate_back_is_left_uncompressed() {
+        let mut doc = Document::load_mem(&build_pdf_duplicate_images(6, 40)).unwrap();
+        doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceStream;
+        let mut plain = Vec::new();
+        doc.save_to(&mut plain).unwrap();
+        let compress = || compress_xref_stream(plain.clone(), DeflateBackend::Zlib);
+        assert!(compress().len() < plain.len(), "premise: it compresses");
+        let wrong = crate::deflate::deflate_level9(b"wrong").unwrap();
+        assert_eq!(crate::tests::with_fault("xref", &wrong, compress), plain);
     }
 }
 

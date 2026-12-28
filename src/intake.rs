@@ -490,4 +490,11 @@ mod tests {
             assert!(declined(extra), "{extra}");
         }
     }
+
+    /// lopdf reads it as infinity, which cannot be written back.
+    #[test]
+    fn a_number_too_large_to_hold_is_doubted() {
+        let huge = format!("77 0 obj\n<</A 1{}.0>>\nendobj\n", "0".repeat(400));
+        assert!(declined(&huge));
+    }
 }

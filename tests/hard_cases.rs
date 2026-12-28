@@ -1149,3 +1149,84 @@ fn deletions_in_many_indexes_are_bounded() {
     let (peak, _) = run_within_limits("indexes", &pdf, "");
     assert!(peak < 600, "peak {peak} MiB");
 }
+
+// -- what a content stream or a widget leaves unsaid -----------------------
+
+/// A 600 px image drawn by `content`, which is followed by nothing else.
+/// Returns the image widths after optimizing.
+fn drawn_by(content: &str) -> Vec<i64> {
+    let mut doc = Document::with_version("1.5");
+    let samples = (0..600u32 * 600)
+        .map(|i| (i % 600 / 3 + i / 600 / 3) as u8)
+        .collect();
+    let mut image = deflated(samples);
+    image.dict.extend(&dictionary! {
+        "Type" => "XObject", "Subtype" => "Image", "Width" => 600, "Height" => 600,
+        "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+    });
+    let image = doc.add_object(image);
+    let content = doc.add_object(Stream::new(Dictionary::new(), content.into()));
+    let pdf = one_page(
+        &mut doc,
+        dictionary! {
+            "Contents" => content,
+            "Resources" => dictionary! { "XObject" => dictionary! { "I" => image } },
+        },
+    );
+    image_widths(&optimize_with_options(&pdf, OptimizeOptions::default()))
+}
+
+const SMALL_DRAW: &str = "q 72 0 0 72 0 0 cm /I Do Q";
+
+/// The second draw is scaled by a matrix that cannot be read, so it may be
+/// any size.
+#[test]
+fn image_drawn_under_an_unreadable_matrix_keeps_its_pixels() {
+    assert_ne!(drawn_by(SMALL_DRAW), [600], "premise: otherwise resampled");
+    let content = format!("{SMALL_DRAW} q (x) 0 0 600 0 0 cm /I Do Q");
+    assert_eq!(drawn_by(&content), [600]);
+}
+
+/// A larger draw may hide behind the bytes that cannot be parsed.
+#[test]
+fn image_in_content_that_only_partly_parses_keeps_its_pixels() {
+    let content = format!("{SMALL_DRAW} ) q 600 0 0 600 0 0 cm /I Do Q");
+    assert_eq!(drawn_by(&content), [600]);
+}
+
+/// A checked box whose widget has the annotation flags `flags`.
+fn checkbox(flags: i64) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let mut mark = Stream::new(Dictionary::new(), b"0 0 9 9 re f".to_vec());
+    mark.dict.extend(&dictionary! {
+        "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+        "Resources" => Dictionary::new(),
+    });
+    let mark = doc.add_object(mark);
+    let field = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Btn", "F" => flags,
+        "T" => Object::string_literal("agree"), "V" => "Yes", "AS" => "Yes",
+        "Rect" => vec![10.into(), 10.into(), 19.into(), 19.into()],
+        "AP" => dictionary! { "N" => dictionary! { "Yes" => mark } },
+    });
+    let pdf = one_page(&mut doc, dictionary! { "Annots" => vec![field.into()] });
+    let mut doc = Document::load_mem(&pdf).unwrap();
+    let form = doc.add_object(dictionary! { "Fields" => vec![field.into()] });
+    doc.catalog_mut().unwrap().set("AcroForm", form);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Page content always prints and always scales with the page. A widget that
+/// does not print, or does not zoom, stays a widget.
+#[test]
+fn widget_that_does_not_print_or_zoom_is_not_flattened() {
+    let options = OptimizeOptions::default().with_flatten_forms(true);
+    const PRINT: i64 = 4;
+    const NO_ZOOM: i64 = 8;
+    for (flags, left) in [(PRINT, 0), (0, 1), (PRINT | NO_ZOOM, 1)] {
+        let out = optimize_with_options(&checkbox(flags), options);
+        assert_eq!(widgets(&out), left, "flags {flags}");
+    }
+}

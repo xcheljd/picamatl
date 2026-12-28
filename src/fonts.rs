@@ -4436,4 +4436,111 @@ pub(crate) mod tests {
             out.len()
         );
     }
+
+    fn font_programs(pdf: &[u8]) -> Vec<Vec<u8>> {
+        let doc = Document::load_mem(pdf).unwrap();
+        doc.objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| s.dict.has(b"Length1"))
+            .map(|s| strict_stream_bytes(&doc, s).unwrap())
+            .collect()
+    }
+
+    /// Text shown from forms nested deeper than the walk follows could use
+    /// any glyph, so the font stays whole.
+    #[test]
+    fn a_font_used_past_the_walk_depth_is_not_subset() {
+        for (depth, subset) in [(2, true), (MAX_WALK_DEPTH + 4, false)] {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let font_id = add_simple_tt_font(&mut doc, &SimpleSpec::winansi());
+            let form = |doc: &mut Document, resources: Dictionary, content: &[u8]| {
+                doc.add_object(Stream::new(
+                    dictionary! {
+                        "Subtype" => "Form",
+                        "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                        "Resources" => resources,
+                    },
+                    content.to_vec(),
+                ))
+            };
+            let mut next = form(
+                &mut doc,
+                dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                b"BT /F1 10 Tf <41> Tj ET",
+            );
+            for _ in 1..depth {
+                let resources = dictionary! { "XObject" => dictionary! { "X" => next } };
+                next = form(&mut doc, resources, b"/X Do");
+            }
+            let content = doc.add_object(Stream::new(dictionary! {}, b"/X Do".to_vec()));
+            let page = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "Contents" => content,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "X" => next } },
+            });
+            let pdf = finish_pdf(&mut doc, pages_id, vec![page]);
+            let out = optimize_with_options(&pdf, subset_opts());
+            assert_eq!(
+                font_programs(&out) != [noto_bytes()],
+                subset,
+                "depth {depth}"
+            );
+        }
+    }
+
+    /// Two fonts naming one `/DescendantFonts` array cannot be edited apart:
+    /// each would rewrite the CID map of the other. The program's extra holder
+    /// makes its reference count match the number of fonts, so only the array
+    /// gives the sharing away.
+    #[test]
+    fn fonts_sharing_a_descendant_array_are_not_subset() {
+        for shared in [false, true] {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let spec = FontSpec::identity(vec![(36, 'A')]);
+            let first = add_type0_font(&mut doc, &spec);
+            let descendants = doc
+                .get_dictionary(first)
+                .unwrap()
+                .get(b"DescendantFonts")
+                .unwrap()
+                .clone();
+            let array = doc.add_object(descendants);
+            doc.get_dictionary_mut(first)
+                .unwrap()
+                .set("DescendantFonts", array);
+            let mut fonts = vec![first];
+            let mut holder = None;
+            if shared {
+                holder = doc
+                    .objects
+                    .iter()
+                    .find(|(_, o)| o.as_stream().is_ok_and(|s| s.dict.has(b"Length1")))
+                    .map(|(&id, _)| id);
+                let mut twin = doc.get_dictionary(first).unwrap().clone();
+                twin.set("BaseFont", "Twin");
+                fonts.push(doc.add_object(twin));
+            }
+            let pages = fonts
+                .iter()
+                .map(|&font| add_text_page(&mut doc, pages_id, font, show_text_ops("F1", &[36])))
+                .collect::<Vec<_>>();
+            if let Some(program) = holder {
+                doc.get_dictionary_mut(pages[0])
+                    .unwrap()
+                    .set("Extra", program);
+            }
+            let pdf = finish_pdf(&mut doc, pages_id, pages);
+            let out = optimize_with_options(&pdf, subset_opts());
+            assert_eq!(
+                font_programs(&out) == [noto_bytes()],
+                shared,
+                "shared {shared}"
+            );
+        }
+    }
 }

@@ -3202,6 +3202,29 @@ pub(crate) fn panic_if_armed() {
     }
 }
 
+thread_local! {
+    static FAULT: std::cell::RefCell<Option<(&'static str, Vec<u8>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What the encoder at `site` produced, or the bytes a test armed in its place.
+/// Test builds only.
+pub(crate) fn faulty(site: &str, encoded: Vec<u8>) -> Vec<u8> {
+    FAULT.with_borrow(|fault| match fault {
+        Some((armed, bytes)) if *armed == site => bytes.clone(),
+        _ => encoded,
+    })
+}
+
+/// Runs `pass` as if the encoder at `site` had a bug and wrote `bytes`. Only
+/// the calling thread sees it, so `pass` must not hand the work to rayon.
+pub(crate) fn with_fault<T>(site: &'static str, bytes: &[u8], pass: impl FnOnce() -> T) -> T {
+    FAULT.set(Some((site, bytes.to_vec())));
+    let result = pass();
+    FAULT.set(None);
+    result
+}
+
 /// A panic inside the pipeline must come back as the input. The panic is
 /// injected, so this fails if the `catch_unwind` in `optimize_with_report`
 /// ever goes away.
@@ -6811,4 +6834,171 @@ fn refilter_under_zopfli_is_never_larger_than_redeflate_alone_and_idempotent() {
         out_len + PARMS_OVERHEAD < redeflated,
         "{out_len} + parms vs {redeflated}"
     );
+}
+
+// -- proofs that catch a bug in one of our own encoders ---------------------
+
+fn image_stream_of(samples: Vec<u8>, filter: &str, px: u32) -> Stream {
+    Stream::new(
+        dictionary! {
+            "Width" => px as i64,
+            "Height" => px as i64,
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 8,
+            "Filter" => filter,
+        },
+        samples,
+    )
+}
+
+#[test]
+fn a_requantized_jpeg_that_does_not_decode_back_is_dropped() {
+    let img = DynamicImage::ImageLuma8(
+        image::GrayImage::from_raw(64, 64, photo_pixels(64, 64, 1)).unwrap(),
+    );
+    let stream = image_stream_of(encode_jpeg(img, true, 95).unwrap(), "DCTDecode", 64);
+    let plan = || plan_dct_requant(&stream, OptimizeOptions::default(), 64, 64);
+    assert!(plan().is_some(), "premise: the image is requantized");
+    assert!(with_fault("dct", b"not a jpeg", plan).is_none());
+}
+
+#[test]
+fn a_resampled_mask_that_does_not_inflate_back_is_dropped() {
+    let mask = image_stream_of(
+        deflate_level9(&photo_pixels(64, 64, 1)).unwrap(),
+        "FlateDecode",
+        64,
+    );
+    let doc = Document::with_version("1.5");
+    let geometry = PairGeometry {
+        px_w: 64,
+        px_h: 64,
+        target_w: 32,
+        target_h: 32,
+    };
+    let plan = || plan_mask_resample(&doc, &mask, geometry);
+    assert!(plan().is_some(), "premise: the mask is resampled");
+    let wrong = deflate_level9(b"wrong").unwrap();
+    assert!(with_fault("mask", &wrong, plan).is_none());
+}
+
+#[test]
+fn a_redeflated_stream_that_does_not_inflate_back_is_dropped() {
+    use std::io::Write;
+    let plain = b"0 0 10 10 re f\n".repeat(100);
+    let mut stored = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+    stored.write_all(&plain).unwrap();
+    let stored = stored.finish().unwrap();
+    let plan = || replan_deflate(&stored, DeflateBackend::Zlib);
+    assert!(plan().is_some(), "premise: the stream is re-deflated");
+    let wrong = deflate_level9(b"wrong").unwrap();
+    assert!(with_fault("redeflate", &wrong, plan).is_none());
+}
+
+/// The wrong bytes carry the same numbers, so only comparing the operators
+/// can tell.
+#[test]
+fn minified_content_that_reads_back_differently_is_dropped() {
+    let content = b"0.000 0.000 10.000 10.000 re   f";
+    let plan = || replan_content(content, content.len(), 1000, false, DeflateBackend::Zlib);
+    assert!(plan().is_some(), "premise: the content is minified");
+    assert!(with_fault("minify", b"0 0 10 10 re\nS", plan).is_none());
+}
+
+// -- never larger, and worth doing ------------------------------------------
+
+/// Already compact text has nothing to gain, whatever its stored size.
+#[test]
+fn content_that_minifying_does_not_shorten_is_left_alone() {
+    let content = b"0 0 10 10 re\nf";
+    assert!(replan_content(content, content.len(), 1000, false, DeflateBackend::Zlib).is_none());
+}
+
+/// Resampling this banner destroys its repetition, so the smaller image
+/// takes more bytes than the original.
+#[test]
+fn a_downsample_that_grows_the_image_is_not_planned() {
+    let raw = periodic_banner_pixels(400);
+    let doc = Document::load_mem(&build_pdf_flate_raw(&raw, 400, 140, 3)).unwrap();
+    let (&id, stream) = doc
+        .objects
+        .iter()
+        .find_map(|(id, o)| {
+            let s = o.as_stream().ok()?;
+            s.dict.has(b"Width").then_some((id, s))
+        })
+        .unwrap();
+    let (resampled, _) = plan_flate(&doc, stream, 400, 400, 253, 253).unwrap();
+    assert!(resampled.len() >= stream.content.len(), "premise");
+    assert!(plan_replacement(&doc, id, (140.0, 140.0), OptimizeOptions::default()).is_none());
+}
+
+/// The same JPEG candidate against two stored sizes: it is taken when it saves
+/// more than a twentieth and declined when it saves less.
+#[test]
+fn a_photo_is_not_converted_to_jpeg_to_save_under_five_percent() {
+    let raw = checkerboard_pixels(128, 2, 3);
+    let pdf = build_pdf_flate_raw(&raw, 128, 128, 3);
+    let doc = Document::load_mem(&pdf).unwrap();
+    let mut stream = doc
+        .objects
+        .values()
+        .find_map(|o| o.as_stream().ok().filter(|s| s.dict.has(b"Width")))
+        .unwrap()
+        .clone();
+    let options = OptimizeOptions::default().with_allow_lossy_reencode(true);
+    let jpeg = plan_flate_to_jpeg(&doc, &stream, options, 128, 128, 128, 128)
+        .expect("premise: a candidate")
+        .len();
+    assert!(stream.content.len() < jpeg, "premise: room to pad");
+    for (stored, converted) in [(jpeg * 110 / 100, true), (jpeg * 103 / 100, false)] {
+        // Bytes after the end of the zlib stream are not read.
+        stream.content.resize(stored, 0);
+        let plan = plan_flate_lossy_requant_replacement(&doc, &stream, options, (1, 0), 128, 128);
+        assert_eq!(plan.is_some(), converted, "{jpeg} of {stored}");
+    }
+}
+
+#[test]
+fn a_jpeg2000_image_is_not_converted_to_save_under_five_percent() {
+    // A plain gradient, which JPEG 2000 stores smaller than JPEG does.
+    let pixels: Vec<u8> = (0..128 * 128_u32)
+        .map(|i| (i % 128 + i / 128) as u8)
+        .collect();
+    let encode_options = dicom_toolkit_jpeg2000::EncodeOptions::default();
+    let mut jpx =
+        dicom_toolkit_jpeg2000::encode(&pixels, 128, 128, 1, 8, false, &encode_options).unwrap();
+    // This encoder overstates the coding style segment by a byte, which the
+    // price check does not accept.
+    let cod = find_sub(&jpx, &[0xFF, 0x52, 0x00, 0x0D], 0).unwrap();
+    jpx[cod + 3] = 0x0C;
+    let img = DynamicImage::ImageLuma8(image::GrayImage::from_raw(128, 128, pixels).unwrap());
+    let options = OptimizeOptions::default().with_allow_lossy_reencode(true);
+    let jpeg = encode_jpeg(img, true, options.jpeg_quality).unwrap().len();
+    assert!(jpx.len() < jpeg, "premise: room to pad");
+    for (stored, converted) in [(jpeg * 110 / 100, true), (jpeg * 103 / 100, false)] {
+        // Bytes after the end of the codestream are not read.
+        let mut payload = jpx.clone();
+        payload.resize(stored, 0);
+        let mut doc = Document::with_version("1.6");
+        doc.add_object(Stream::new(
+            dictionary! { "Subtype" => "Image", "Filter" => "JPXDecode" },
+            payload,
+        ));
+        let planned = !plan_jpx_conversions(&doc, options).is_empty();
+        assert_eq!(planned, converted, "{jpeg} of {stored}");
+    }
+}
+
+/// A comment full of scan markers prices an ordinary JPEG as one with too
+/// many scans. libjpeg would decode it, so the price check has to say no.
+#[test]
+fn a_jpeg_with_too_many_scan_markers_is_not_decoded() {
+    let img = DynamicImage::ImageLuma8(image::GrayImage::from_raw(16, 16, vec![128; 256]).unwrap());
+    let jpeg = encode_jpeg(img, true, 80).unwrap();
+    assert!(decode_jpeg(&jpeg, 16, 16).is_some());
+    let markers = [0xFF, 0xDA].repeat(200);
+    let length = (markers.len() as u16 + 2).to_be_bytes();
+    let crafted = [&jpeg[..2], &[0xFF, 0xFE], &length, &markers, &jpeg[2..]].concat();
+    assert!(decode_jpeg(&crafted, 16, 16).is_none());
 }

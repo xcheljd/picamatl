@@ -197,6 +197,8 @@ fn plan_stream(
     }
 
     let fresh = deflate_backend(&data, backend)?;
+    #[cfg(test)]
+    let fresh = crate::tests::faulty("legacy", fresh);
     if inflate_capped(&fresh, data.len())? != data {
         return None;
     }
@@ -675,5 +677,18 @@ mod tests {
             lzw_encode(b"q Q", true, true),
         );
         assert!(plan_stream(&s, DeflateBackend::Zlib, CAP).is_none());
+    }
+
+    #[test]
+    fn a_transcoded_stream_that_does_not_inflate_back_is_dropped() {
+        let data = b"0 0 10 10 re f\n".repeat(100);
+        let stream = Stream::new(
+            dictionary! { "Filter" => "ASCII85Decode" },
+            a85_encode(&data),
+        );
+        let plan = || plan_stream(&stream, DeflateBackend::Zlib, CAP);
+        assert!(plan().is_some(), "premise: the stream is transcoded");
+        let wrong = crate::deflate::deflate_level9(b"wrong").unwrap();
+        assert!(crate::tests::with_fault("legacy", &wrong, plan).is_none());
     }
 }
