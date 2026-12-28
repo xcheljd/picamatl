@@ -187,3 +187,14 @@ the two sets are not a speed comparison.
 
 Every size lane again, Ghostscript 10.08.1. The README tables are identical to
 `08f93ef`. Timings and page renders were not repeated; they are those of 0.4.8.
+
+## Refresh of 2026-12-28, 0.4.10 (`049b960`)
+
+Every size lane again, Ghostscript 10.08.1. Every percentage in the README
+tables is unchanged; the strip passes now run earlier, which moved some
+strip-lane sizes by up to 29 bytes. Default output of the 32 local files is
+byte-identical to 0.4.9. Page renders were not repeated.
+
+Median of three runs, same desktop: nasa 1.32 s; irs-1040gi 3.69 s, with
+`--figure-dpi 195` 3.74 s; adobe-spec 5.35 s and 5.28 s. The added object-stream
+count costs about 0.7 s on adobe-spec.

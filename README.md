@@ -318,8 +318,8 @@ compared page by page against the *original*, both pages land measurably
 closer to it than the defaults do (mean absolute difference 0.178 → 0.070 and
 0.106 → 0.046) and the other 78 pages are unchanged. Classification costs one
 full-resolution decode per over-resolution image; on the two heaviest corpus
-files the flag costs little (median of three runs: `irs-1040gi` 3.73 s →
-3.97 s; `adobe-spec` 4.80 s and 4.71 s, no measurable difference).
+files the flag costs little (median of three runs: `irs-1040gi` 3.69 s →
+3.74 s; `adobe-spec` 5.35 s → 5.28 s).
 
 **Picamatl will never lossy-symbol-encode your scans.** Symbol-mode JBIG2 — the
 encoding behind the Xerox scanner scandal, where visually plausible character
@@ -380,10 +380,11 @@ every other message it emits; stdout carries only `--help` and `--version`.
 
 ## Measured results
 
-All sizes in this section were measured on 2026-12-27 with a release build of
-`0746918` and Ghostscript 10.08.1. Timings and page-render comparisons were
-redone the same day with the released 0.4.8, on a 16-core desktop in normal
-use, so expect the timings to vary by some 10%. The commands are in
+All sizes in this section were measured on 2026-12-28 with a release build of
+`049b960` and Ghostscript 10.08.1. The page-render comparisons
+are those of 0.4.8, whose default output for these files is byte-identical.
+Timings come from a 16-core desktop in normal use, so expect them to vary by
+some 10%. The commands are in
 [`docs/hunts/docs-refresh-notes.md`](docs/hunts/docs-refresh-notes.md).
 
 On the committed synthetic fixture (`fixtures/sample.pdf`, four pages as of
@@ -496,7 +497,7 @@ packet set), rendered at 150 dpi and compared with the original page by page
 | input | 2,150,352 | 100.0% | interactive | — |
 | picamatl defaults | 1,369,502 | 63.7% | interactive | 1 of 11¹ |
 | picamatl defaults + `--flatten-forms` | 229,153 | 10.7% | static | 1 of 11¹ |
-| picamatl kitchen sink + `--flatten-forms` | **124,220** | **5.8%** | static | 1 of 11² |
+| picamatl kitchen sink + `--flatten-forms` | **124,249** | **5.8%** | static | 1 of 11² |
 | Ghostscript `/ebook` | 183,762 | 8.5% | removed | **11 of 11**, up to 0.56% of pixels |
 
 ¹ Page 1 only (0.54% of its pixels), all inside the 300-ppi header image
@@ -536,7 +537,7 @@ picamatl makes only with consent.
 The differentiators are the CTM-aware placement analysis, the fail-safe
 contract, and the license.
 
-### Five-document public corpus — full matrix (2026-12-27, `0746918`)
+### Five-document public corpus — full matrix (2026-12-28, `049b960`)
 
 A five-file public corpus covering a 756-page technical spec, an arXiv paper,
 a 126-page IRS tax guide, an SSD framework document, and a tiny synthetic
@@ -639,7 +640,7 @@ Findings from this sweep:
   provenance unless explicitly stripped, and preserves accessibility by
   default.
 
-### Sixteen-document consolidated matrix (2026-12-27, `0746918`)
+### Sixteen-document consolidated matrix (2026-12-28, `049b960`)
 
 The full corpus — both earlier sweeps plus the XFA fixtures added with
 `--flatten-forms`. Kitchen sink now includes `--strip-private-data`

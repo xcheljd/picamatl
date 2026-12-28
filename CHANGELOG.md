@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-28
+
 ### Changed
 
 - **No input is overwritten without `--force`.** `--suffix` could replace
@@ -14,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `./a.pdf` got past the check for `a.pdf`. Such files are now reported
   and skipped, and the exit code is 1. A second run of a `--suffix` batch over
   the same folder is such a case; use `--output-dir`.
+- Files with many objects take longer, by 15% on the largest test file: object
+  streams are now read once to count them before the document is loaded.
 - Release downloads carry a signed build attestation
   (`gh attestation verify <file> --repo xcheljd/picamatl`), and the tests run
   on the tagged commit before anything is published.
@@ -912,7 +916,8 @@ Releases through 0.4.0 were published under the crate name `amatl`; see the
 0.4.1 entry. 0.1.0 and 0.2.0 predate this repository's release tags, so they
 have no compare links below.
 
-[Unreleased]: https://github.com/xcheljd/picamatl/compare/v0.4.9...HEAD
+[Unreleased]: https://github.com/xcheljd/picamatl/compare/v0.4.10...HEAD
+[0.4.10]: https://github.com/xcheljd/picamatl/compare/v0.4.9...v0.4.10
 [0.4.9]: https://github.com/xcheljd/picamatl/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/xcheljd/picamatl/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/xcheljd/picamatl/compare/v0.4.6...v0.4.7

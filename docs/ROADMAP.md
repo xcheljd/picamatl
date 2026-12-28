@@ -34,6 +34,8 @@ Feature roadmap. Last revised: 2026-12-27.
 - v0.4.6 to v0.4.8 — three rounds of audit fixes: memory and time limits for
   crafted files, edited and damaged files, signatures, XFA forms and partly
   encrypted files. lopdf 0.48, which keeps numbers at double precision.
+- v0.4.10 — a round of fixes: lost stream data, strip options, file safety,
+  memory and time limits.
 - v0.4.9 — more damaged files optimized, unfinished updates kept.
 - [Embedding guide](EMBEDDING.md): using picamatl in a service.
 - crates.io publication + cargo-dist release pipeline (5 platforms).
