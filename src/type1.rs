@@ -469,6 +469,7 @@ fn parse_encoding(lex: &mut Lexer) -> Option<Vec<Option<Vec<u8>>>> {
 fn parse_private(data: &[u8], font: &mut Type1Font) -> Option<()> {
     let mut lex = Lexer::new(data);
     let mut len_iv = 4usize;
+    let mut seen_subrs = false;
 
     while let Some(tok) = lex.next() {
         let Token::Name(key) = tok else { continue };
@@ -500,7 +501,14 @@ fn parse_private(data: &[u8], font: &mut Type1Font) -> Option<()> {
                 _ => return None,
             },
             b"LanguageGroup" => font.private.language_group = next_number(&mut lex),
-            b"Subrs" => parse_subrs(&mut lex, len_iv, font)?,
+            b"Subrs" => {
+                // Some fonts hold a second set for high resolutions and choose
+                // with PostScript code, which readers follow differently.
+                if std::mem::replace(&mut seen_subrs, true) {
+                    return None;
+                }
+                parse_subrs(&mut lex, len_iv, font)?;
+            }
             b"CharStrings" => {
                 parse_charstrings(&mut lex, len_iv, font)?;
                 // Everything after `end` is trailer (`cleartomark`, the
@@ -1740,6 +1748,18 @@ mod tests {
         }
         fn endchar(self) -> Vec<u8> {
             self.op(&[14]).0
+        }
+    }
+
+    /// Which set counts is decided by PostScript code we do not run.
+    #[test]
+    fn a_second_set_of_subroutines_is_declined() {
+        let subrs = "/Subrs 1 array dup 0 1 RD x NP ND ";
+        let glyphs = "/CharStrings 1 dict dup begin /.notdef 1 RD x ND end ";
+        for (sets, accepted) in [(1, true), (2, false)] {
+            let private = format!("/lenIV 0 def {}{glyphs}", subrs.repeat(sets));
+            let parsed = parse_private(private.as_bytes(), &mut font(&[]));
+            assert_eq!(parsed.is_some(), accepted, "{sets}");
         }
     }
 

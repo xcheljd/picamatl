@@ -1230,3 +1230,177 @@ fn widget_that_does_not_print_or_zoom_is_not_flattened() {
         assert_eq!(widgets(&out), left, "flags {flags}");
     }
 }
+
+/// Two fonts of one family whose glyphs for `A` differ. One spells the name
+/// out although it is a standard one, so a merge took them for two names.
+#[test]
+fn fonts_that_disagree_about_a_glyph_are_not_merged() {
+    let pdf = fixture("type1c_spelled_out_name");
+    let out = optimize_with_options(&pdf, OptimizeOptions::default());
+    let programs = |pdf: &[u8]| {
+        let doc = Document::load_mem(pdf).unwrap();
+        let fonts = doc.objects.values().filter_map(|o| o.as_dict().ok());
+        let files = fonts.filter_map(|d| d.get(b"FontFile3").ok()?.as_reference().ok());
+        files.collect::<std::collections::HashSet<_>>().len()
+    };
+    assert_eq!(programs(&pdf), 2);
+    assert_eq!(programs(&out), 2);
+}
+
+/// A viewer may build a button's appearance from its icon forms. Here one
+/// icon is also drawn small on the page, and the other nowhere else.
+#[test]
+fn image_and_font_of_a_button_icon_stay_usable() {
+    let sizes = |icon_key: Option<&str>| {
+        let mut doc = Document::with_version("1.5");
+        let samples: Vec<u8> = (0..400 * 400u32).map(|i| (i * i / 977) as u8).collect();
+        let mut image = Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 400, "Height" => 400,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            samples,
+        );
+        image.compress().unwrap();
+        let image = doc.add_object(image);
+        let (fonts, _) = cid_fonts(&mut doc, &[None]);
+        let resources =
+            dictionary! { "XObject" => dictionary! { "Im" => image }, "Font" => fonts.clone() };
+        let text = dictionary! { "Font" => fonts.clone() };
+        let mut form = |resources: &Dictionary, content: &[u8]| {
+            let dict = dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+                "Resources" => resources.clone(),
+            };
+            doc.add_object(Stream::new(dict, content.to_vec()))
+        };
+        let picture = form(&resources, b"q 300 0 0 300 0 0 cm /Im Do Q");
+        let label = form(&text, b"BT /F0 9 Tf <0025002600270028> Tj ET");
+        let content = b"q .04 0 0 .04 0 0 cm /Ic Do Q BT /F0 9 Tf <0024> Tj ET".to_vec();
+        let content = doc.add_object(Stream::new(Dictionary::new(), content));
+        let names = dictionary! { "Ic" => picture };
+        let mut page = dictionary! {
+            "Contents" => content,
+            "Resources" => dictionary! { "XObject" => names, "Font" => fonts },
+        };
+        if let Some(key) = icon_key {
+            let button = |icon: lopdf::ObjectId| -> Object {
+                let mut mk = Dictionary::new();
+                mk.set(key, icon);
+                let button = dictionary! {
+                    "Type" => "Annot", "Subtype" => "Widget", "FT" => "Btn", "MK" => mk,
+                    "Rect" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+                };
+                button.into()
+            };
+            page.set("Annots", vec![button(picture), button(label)]);
+        }
+        let pdf = one_page(&mut doc, page);
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        let doc = Document::load_mem(&out).unwrap();
+        let streams = || doc.objects.values().filter_map(|o| o.as_stream().ok());
+        let width = streams().find_map(|s| s.dict.get(b"Width").ok()?.as_i64().ok());
+        let font = streams().find(|s| s.dict.has(b"Length1")).unwrap();
+        (width.unwrap(), font.decompressed_content().unwrap().len())
+    };
+    let (width, font) = sizes(None);
+    assert!(width < 400, "the page alone needs few pixels");
+    for key in ["I", "RI", "IX"] {
+        let with_icon = sizes(Some(key));
+        assert_eq!(with_icon.0, 400, "{key}");
+        assert!(with_icon.1 > font, "{key}: the icon's letters are gone");
+    }
+}
+
+/// `/DA` names the font for text typed later. With no `/DR`, viewers find it
+/// in the field's present appearance.
+#[test]
+fn font_for_typing_named_only_by_an_appearance_stays_whole() {
+    for (own, inherited, whole) in [
+        (Some("/F0 12 Tf 0 g"), None, true),
+        (None, Some("/F0 12 Tf 0 g"), true),
+        (Some("/Other 12 Tf"), None, false),
+    ] {
+        let mut doc = Document::with_version("1.5");
+        let (fonts, content) = cid_fonts(&mut doc, &[None]);
+        let show = b"BT /F0 9 Tf <0024> Tj ET".to_vec();
+        let appearance = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 90.into(), 20.into()],
+                "Resources" => dictionary! { "Font" => fonts.clone() },
+            },
+            show,
+        ));
+        let mut field = dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx",
+            "T" => Object::string_literal("name"),
+            "Rect" => vec![0.into(), 0.into(), 90.into(), 20.into()],
+            "AP" => dictionary! { "N" => appearance },
+        };
+        if let Some(da) = own {
+            field.set("DA", Object::string_literal(da));
+        }
+        let field = doc.add_object(field);
+        let page = dictionary! {
+            "Contents" => content, "Annots" => vec![field.into()],
+            "Resources" => dictionary! { "Font" => fonts },
+        };
+        let mut doc = Document::load_mem(&one_page(&mut doc, page)).unwrap();
+        let widget = doc.get_pages()[&1];
+        let annots = doc
+            .get_dictionary(widget)
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .clone();
+        let mut form = dictionary! { "Fields" => annots };
+        if let Some(da) = inherited {
+            form.set("DA", Object::string_literal(da));
+        }
+        doc.catalog_mut().unwrap().set("AcroForm", form);
+        let mut pdf = Vec::new();
+        doc.save_to(&mut pdf).unwrap();
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        assert_eq!(
+            out.len() > 100_000,
+            whole,
+            "{own:?} {inherited:?}: {}",
+            out.len()
+        );
+    }
+}
+
+/// Thousands of pages share one resource dictionary with thousands of names,
+/// and one page draws a form that adds a name of its own again and again.
+#[cfg(target_os = "linux")]
+#[test]
+fn long_shared_resources_finish() {
+    const COUNT: usize = 40_000;
+    let image: &[u8] = b"<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray\
+        /BitsPerComponent 8/Length 1>>stream\nx\nendstream";
+    let names: String = (0..COUNT).map(|n| format!("/X{n} 4 0 R")).collect();
+    let resources = format!("<</XObject<<{names}/Fm 6 0 R>>>>").into_bytes();
+    let form: &[u8] = b"<</Type/XObject/Subtype/Form/BBox[0 0 1 1]\
+        /Resources<</XObject<</Y 4 0 R>>>>/Length 5>>stream\n0 0 m\nendstream";
+    let draw = |content: &[u8]| {
+        let head = format!("<</Length {}>>stream\n", content.len()).into_bytes();
+        [&head, content, b"\nendstream"].concat()
+    };
+    let page: &[u8] =
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Resources 5 0 R/Contents 3 0 R>>";
+    for (name, content, pages) in [
+        ("pages", b"/X0 Do".to_vec(), COUNT),
+        ("draws", b"/Fm Do\n".repeat(COUNT), 1),
+    ] {
+        let kids: String = (7..7 + pages).map(|n| format!("{n} 0 R ")).collect();
+        let tree = format!("<</Type/Pages/Kids[{kids}]/Count {pages}>>").into_bytes();
+        let content = draw(&content);
+        let mut bodies: Vec<&[u8]> = vec![CATALOG, &tree, &content, image, &resources, form];
+        bodies.extend(vec![page; pages]);
+        let started = Instant::now();
+        run_within_limits(name, &raw_pdf(&bodies), "");
+        assert!(started.elapsed() < Duration::from_secs(30), "{name}");
+    }
+}

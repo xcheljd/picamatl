@@ -4707,6 +4707,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         | (options.strip_private_data && strip_key(&mut doc, b"PieceInfo"));
     let nothing_else_qualified = replacements.is_empty()
         && font_plans.is_empty()
+        && t1c_merge_plans.is_empty()
         && bitonal_plans.is_empty()
         && jpx_plans.is_empty()
         && !options.strip_accessibility

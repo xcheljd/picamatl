@@ -69,6 +69,11 @@ const MAX_WALK_DEPTH: usize = 16;
 /// safe fallback). Real documents walk one stream per page plus a handful
 /// per form, far below it.
 const MAX_STREAM_WALKS: usize = 200_000;
+/// Most resource entries looked at per document: many streams may share one
+/// long dictionary, and those that inherit a font are walked again each time.
+const MAX_RESOURCE_ENTRIES: usize = 10_000_000;
+/// The icon forms of a button's `/MK`: normal, rollover and down.
+pub(crate) const ICON_KEYS: [&[u8]; 3] = [b"I", b"RI", b"IX"];
 /// Inflation cap for content/font/map streams walked by the subsetter path.
 const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
 
@@ -173,6 +178,8 @@ pub(crate) fn plan_font_subsets(
         used: HashMap::new(),
         ineligible: HashSet::new(),
         visited: HashSet::new(),
+        visited_resources: HashSet::new(),
+        entries: 0,
         walks: 0,
         bytes: 0,
         aborted: false,
@@ -930,6 +937,10 @@ struct Walker<'a> {
     ineligible: HashSet<ObjectId>,
     /// Self-contained streams already walked (safe to skip on re-encounter).
     visited: HashSet<ObjectId>,
+    /// The same for resource dictionaries, by address.
+    visited_resources: HashSet<*const Dictionary>,
+    /// Resource entries so far, against [`MAX_RESOURCE_ENTRIES`].
+    entries: usize,
     /// Content streams walked so far, against [`MAX_STREAM_WALKS`].
     walks: usize,
     /// Content bytes walked so far, against `limits::MAX_WALK_BYTES`.
@@ -1070,6 +1081,19 @@ impl<'a> Walker<'a> {
                 self.abort();
                 return;
             };
+            if let Ok(mk) = annot.get(b"MK").map(|mk| resolve(self.doc, mk)) {
+                for key in ICON_KEYS {
+                    let icon = mk.as_dict().and_then(|mk| mk.get(key));
+                    if let Ok((Some(id), Object::Stream(_))) =
+                        icon.map(|icon| resolve_ref(self.doc, icon))
+                    {
+                        self.walk_appearance(id, path);
+                    }
+                }
+                if self.aborted {
+                    return;
+                }
+            }
             let Ok(ap) = annot.get(b"AP") else {
                 continue;
             };
@@ -1077,6 +1101,7 @@ impl<'a> Walker<'a> {
                 self.abort();
                 return;
             };
+            self.keep_typing_font(annot, ap);
             for (_, appearance) in ap.iter() {
                 match resolve_ref(self.doc, appearance) {
                     (Some(id), Object::Stream(_)) => self.walk_appearance(id, path),
@@ -1098,6 +1123,55 @@ impl<'a> Walker<'a> {
                 }
                 if self.aborted {
                     return;
+                }
+            }
+        }
+    }
+
+    /// The font a field's `/DA` names is what text typed later is set in.
+    /// Viewers may find it in the resources of the present appearance when no
+    /// `/DR` lists it.
+    fn keep_typing_font(&mut self, annot: &Dictionary, ap: &Dictionary) {
+        let Ok(normal) = ap.get(b"N").map(|n| resolve(self.doc, n)) else {
+            return;
+        };
+        let Ok(fonts) = normal
+            .as_stream()
+            .and_then(|form| form.dict.get(b"Resources"))
+            .and_then(|res| resolve(self.doc, res).as_dict())
+            .and_then(|res| res.get(b"Font"))
+            .and_then(|fonts| resolve(self.doc, fonts).as_dict())
+        else {
+            return;
+        };
+        // `/DA` is inherited, last from the form itself.
+        let mut field = Some(annot);
+        let mut da = None;
+        for _ in 0..MAX_WALK_DEPTH {
+            let Some(dict) = field else { break };
+            da = dict.get(b"DA").ok();
+            if da.is_some() {
+                break;
+            }
+            let parent = dict.get(b"Parent").map(|p| resolve(self.doc, p));
+            field = parent.and_then(Object::as_dict).ok();
+        }
+        let form = self
+            .doc
+            .catalog()
+            .and_then(|catalog| catalog.get(b"AcroForm"))
+            .and_then(|form| resolve(self.doc, form).as_dict());
+        let da = da.or_else(|| form.ok()?.get(b"DA").ok());
+        let Some(Ok(da)) = da.map(|da| resolve(self.doc, da).as_str()) else {
+            return;
+        };
+        let Some(ops) = StrictContent::new(da) else {
+            return;
+        };
+        for op in ops.ops().filter(|op| op.operator == "Tf") {
+            if let Some(Object::Name(name)) = op.operands.first() {
+                if let Ok((Some(id), _)) = fonts.get(name).map(|font| resolve_ref(self.doc, font)) {
+                    self.ineligible.insert(id);
                 }
             }
         }
@@ -1193,7 +1267,13 @@ impl<'a> Walker<'a> {
 
         let mut fallback = false;
         if let Some(res) = own_res {
-            fallback |= self.walk_resources(res, &chain, path);
+            if !self.visited_resources.contains(&std::ptr::from_ref(res)) {
+                let inherits = self.walk_resources(res, &chain, path);
+                if !inherits && !self.aborted {
+                    self.visited_resources.insert(res);
+                }
+                fallback |= inherits;
+            }
             if self.aborted {
                 return fallback;
             }
@@ -1379,6 +1459,16 @@ impl<'a> Walker<'a> {
         path: &mut Vec<ObjectId>,
     ) -> bool {
         let mut fallback = false;
+
+        for (_, category) in res.iter() {
+            if let Ok(category) = resolve(self.doc, category).as_dict() {
+                self.entries += category.len();
+            }
+        }
+        if self.entries > MAX_RESOURCE_ENTRIES {
+            self.abort();
+            return fallback;
+        }
 
         if let Ok(states) = res.get(b"ExtGState") {
             let Ok(states) = resolve(self.doc, states).as_dict() else {

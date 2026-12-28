@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fonts and images used by the icon of a form button (`/MK`) keep what the
+  icon needs. Before, only the button's present appearance counted.
+- The font a form field names for typing (`/DA`) is no longer subset when only
+  the field's present appearance lists it. In some viewers, text typed later
+  showed empty boxes.
+- `--convert-type1` leaves fonts with two sets of subroutines alone; some of
+  their glyphs came out empty.
+- Two fonts are no longer merged when one spells out a standard glyph name and
+  they disagree about that glyph: the wrong letter was drawn.
+- Many pages sharing one very long resource dictionary took time in proportion
+  to pages times entries: a 1.8 MB file needed a minute, now under a second.
+
+### Changed
+
+- Files whose only possible gain is merging Type 1C fonts are now optimized.
+
 ## [0.4.10] - 2026-12-28
 
 ### Changed

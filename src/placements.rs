@@ -113,27 +113,24 @@ enum Op {
 
 type XObjects = HashMap<Vec<u8>, ObjectId>;
 
-/// XObject names visible in `resources`, falling back to the caller's for
-/// names it lacks: several readers do, and an extra candidate can only make
-/// the recorded size larger.
-fn xobject_names(
-    doc: &Document,
-    resources: Option<&Dictionary>,
-    outer: &Rc<XObjects>,
-) -> Rc<XObjects> {
-    let own = resources
-        .and_then(|r| r.get(b"XObject").ok())
-        .and_then(|x| resolve(doc, x).as_dict().ok());
-    let Some(own) = own else {
-        return Rc::clone(outer);
-    };
-    let mut names = (**outer).clone();
-    for (name, value) in own.iter() {
-        if let Object::Reference(id) = value {
-            names.insert(name.clone(), *id);
+/// The XObject names a stream can draw: those of its own resources, then the
+/// caller's for names it lacks. Several readers do that, and an extra
+/// candidate can only make the recorded size larger.
+struct Names {
+    own: Rc<XObjects>,
+    outer: Option<Rc<Names>>,
+}
+
+impl Names {
+    fn get(&self, name: &[u8]) -> Option<ObjectId> {
+        let mut names = self;
+        loop {
+            if let Some(&id) = names.own.get(name) {
+                return Some(id);
+            }
+            names = names.outer.as_deref()?;
         }
     }
-    Rc::new(names)
 }
 
 struct Walk<'a> {
@@ -151,6 +148,11 @@ struct Walk<'a> {
     /// Forms whose images were already blocked.
     block_seen: HashSet<ObjectId>,
     parsed: HashMap<ObjectId, Option<Rc<Vec<Op>>>>,
+    /// Name tables by the address of their `/XObject` dictionary: any number
+    /// of pages and forms may share a long one.
+    tables: HashMap<*const Dictionary, Rc<XObjects>>,
+    /// Tables whose images were already blocked.
+    blocked_tables: HashSet<*const XObjects>,
     cached_ops: usize,
     walks: usize,
     ops: usize,
@@ -185,9 +187,36 @@ impl<'a> Walk<'a> {
     }
 
     /// Block every image the names in `names` can reach.
-    fn block_names(&mut self, names: &XObjects) {
-        let ids: Vec<ObjectId> = names.values().copied().collect();
-        self.block_xobjects(ids);
+    fn block_names(&mut self, names: &Names) {
+        let mut next = Some(names);
+        while let Some(names) = next {
+            if self.blocked_tables.insert(Rc::as_ptr(&names.own)) {
+                self.block_xobjects(names.own.values().copied().collect());
+            }
+            next = names.outer.as_deref();
+        }
+    }
+
+    /// The names visible in `resources`, drawn from a stream that sees `outer`.
+    fn names(&mut self, resources: Option<&'a Dictionary>, outer: &Rc<Names>) -> Rc<Names> {
+        let doc = self.doc;
+        let own = resources
+            .and_then(|r| r.get(b"XObject").ok())
+            .and_then(|x| resolve(doc, x).as_dict().ok());
+        let Some(own) = own else {
+            return Rc::clone(outer);
+        };
+        let table = self.tables.entry(own).or_insert_with(|| {
+            let ids = own.iter().filter_map(|(name, value)| {
+                let id = value.as_reference().ok()?;
+                Some((name.clone(), id))
+            });
+            Rc::new(ids.collect())
+        });
+        Rc::new(Names {
+            own: Rc::clone(table),
+            outer: Some(Rc::clone(outer)),
+        })
     }
 
     fn block_xobjects(&mut self, mut pending: Vec<ObjectId>) {
@@ -227,7 +256,7 @@ impl<'a> Walk<'a> {
     fn run(
         &mut self,
         ops: &[Op],
-        names: &Rc<XObjects>,
+        names: &Rc<Names>,
         initial: Mat,
         path: &mut Vec<ObjectId>,
     ) -> bool {
@@ -253,7 +282,7 @@ impl<'a> Walk<'a> {
                     return true;
                 }
                 Op::Draw(name) => {
-                    let Some(&id) = names.get(name) else { continue };
+                    let Some(id) = names.get(name) else { continue };
                     if !self.draw(id, names, ctm, path) {
                         return false;
                     }
@@ -266,7 +295,7 @@ impl<'a> Walk<'a> {
     fn draw(
         &mut self,
         id: ObjectId,
-        names: &Rc<XObjects>,
+        names: &Rc<Names>,
         ctm: Mat,
         path: &mut Vec<ObjectId>,
     ) -> bool {
@@ -293,7 +322,7 @@ impl<'a> Walk<'a> {
             .get(b"Resources")
             .ok()
             .and_then(|r| resolve(doc, r).as_dict().ok());
-        let names = xobject_names(doc, own, names);
+        let names = self.names(own, names);
         let matrix = match stream.dict.get(b"Matrix").map(|m| resolve(doc, m)) {
             Err(_) | Ok(Object::Null) => Some(ctm),
             Ok(Object::Array(items)) => Mat::from_operands(doc, items).map(|m| m.concat(ctm)),
@@ -428,6 +457,18 @@ impl<'a> Walk<'a> {
                 }
             }
         }
+        // Button icons, which a viewer may turn into an appearance.
+        if let Ok(mk) = dict.get(b"MK").map(|mk| resolve(self.doc, mk)) {
+            for key in crate::fonts::ICON_KEYS {
+                if let Ok(id) = mk
+                    .as_dict()
+                    .and_then(|mk| mk.get(key))
+                    .and_then(Object::as_reference)
+                {
+                    roots.push(id);
+                }
+            }
+        }
         if is(b"S", b"Alpha") || is(b"S", b"Luminosity") {
             if let Ok(Object::Reference(id)) = dict.get(b"G") {
                 roots.push(*id);
@@ -484,6 +525,8 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
         walked: HashSet::new(),
         block_seen: HashSet::new(),
         parsed: HashMap::new(),
+        tables: HashMap::new(),
+        blocked_tables: HashSet::new(),
         cached_ops: 0,
         walks: 0,
         ops: 0,
@@ -493,10 +536,13 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
     if crate::has_page_templates(doc) {
         return HashMap::new();
     }
-    let none = Rc::new(XObjects::new());
+    let none = Rc::new(Names {
+        own: Rc::default(),
+        outer: None,
+    });
     for (_, page_id) in doc.get_pages() {
-        let names = xobject_names(doc, page_resources(doc, page_id), &none);
-        if names.is_empty() {
+        let names = walk.names(page_resources(doc, page_id), &none);
+        if names.own.is_empty() {
             continue;
         }
         // Bounded inflate: an out-of-memory abort is the one failure
