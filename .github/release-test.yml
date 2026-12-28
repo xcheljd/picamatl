@@ -1,0 +1,9 @@
+# Steps dist inserts into every build job of release.yml (`dist generate`).
+# A failed build stops the release; a failed job in front of the builds would
+# not, because the publishing job accepts builds that were skipped.
+- name: Install renderers
+  if: ${{ contains(join(matrix.targets, ' '), 'x86_64-unknown-linux-gnu') }}
+  run: sudo apt-get update && sudo apt-get install -y nasm ghostscript poppler-utils
+- name: Test the tagged commit
+  if: ${{ contains(join(matrix.targets, ' '), 'x86_64-unknown-linux-gnu') }}
+  run: cargo test --release --locked

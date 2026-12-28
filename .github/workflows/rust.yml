@@ -67,7 +67,7 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
 
   # The crate records rust-version = "1.88.0" (MSRV, dictated by lopdf
-  # 0.47's edition-2024 manifest and current image/time releases);
+  # 0.48's edition-2024 manifest and current image/time releases);
   # verify it actually builds there so the claim can't silently rot.
   msrv:
     runs-on: ubuntu-latest

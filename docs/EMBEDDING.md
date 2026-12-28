@@ -66,7 +66,7 @@ Three things are not:
 
 picamatl prices streams before decoding them, so that a small file cannot ask
 for gigabytes, and is fuzzed for this. Bugs of this kind have been found and
-fixed, most recently in 0.4.7. If a crash would hurt, do not rely on that
+fixed, most recently in 0.4.10. If a crash would hurt, do not rely on that
 alone: [run it in its own process](#a-separate-process).
 
 A caught panic still goes through Rust's panic hook, which by default prints a
@@ -86,7 +86,7 @@ buffer. Peak memory of the example program, everything included:
 
 File size is a poor guide. Files with many objects, like the specification,
 cost the most, and threads add to files with many images. The worst crafted
-file we know of peaks at about 470 MB. That is the worst found, not a
+file we know of peaks at about 900 MB. That is the worst found, not a
 guaranteed ceiling.
 
 **Calls add up.** The specification twice at once took 1.2 GB, and four times
@@ -110,12 +110,13 @@ let (out, report) =
 - **Only image-heavy files gain from threads.** The NASA report went from
   10.3 s on one thread to 3.5 s on four and 1.6 s on sixteen. The other three
   files gained little.
-- **The pool also limits calls.** `install` holds one pool thread for the
-  whole call, so a pool of four runs at most four calls at once. Eight calls
-  on it peaked at the same 2.4 GB as four.
+- **The pool does not limit calls.** A pool thread that waits inside one call
+  may start another, so more calls than threads can be in memory. Count them
+  yourself, as the semaphore below does.
 - **Bytes do not depend on threads.** All five files we tried came out
-  identical in size at 1, 2, 4 and 16 threads, and picamatl uses no
-  randomness, clock or environment variable.
+  identical in size at 1, 2, 4 and 16 threads. Files encrypted with AES
+  differ from run to run by a few bytes, because AES needs random values;
+  nothing else depends on randomness, the clock or the environment.
 - **Ordinary stacks are enough.** 2,215 PDFs, most of them damaged or crafted,
   ran without a stack overflow on rayon's default 2 MiB threads.
 
@@ -169,11 +170,13 @@ then enforces memory and time. The command-line tool is enough:
 |---|---|
 | 0 | `out.pdf` was written, smaller or as an exact copy |
 | 1 | not a PDF, or a file could not be read or written |
+| 2 | wrong options |
 | 124 | `timeout` stopped it |
 | 134 | it ran out of memory and aborted |
 
-Treat every code but 0 as "keep the original". In our tests, stopping it by
-memory or time left no partial output file.
+Treat every code but 0 as "keep the original". The output appears only when
+it is complete. Killed in the middle of writing it, picamatl leaves a hidden
+`.<random>.picamatl-tmp` file beside it, which you can delete.
 
 ## Options
 

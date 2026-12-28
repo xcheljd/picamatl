@@ -272,7 +272,7 @@ const JPEG_QUALITY: u8 = 78;
 const DPI_MARGIN: f32 = 1.15;
 
 /// Options for [`optimize_with_options`]. Defaults preserve the input's
-/// accessibility data and use the simpler (non-packed) save path.
+/// accessibility data and pack objects into compressed streams (PDF 1.5).
 ///
 /// As a library, picamatl is accessibility-preserving by default. Callers who
 /// know their audience (e.g. sighted-only retail promotions) can opt in to
@@ -766,8 +766,7 @@ impl OptimizeOptions {
         self
     }
 
-    /// Enable/disable subsetting of embedded Type0/CIDFontType2 fonts
-    /// (off by default). See [`OptimizeOptions::subset_fonts`].
+    /// Enable/disable subsetting of embedded fonts (on by default). See [`OptimizeOptions::subset_fonts`].
     #[must_use]
     pub fn with_subset_fonts(mut self, subset: bool) -> Self {
         self.subset_fonts = subset;
@@ -3093,7 +3092,7 @@ enum FlateEncoding {
 /// Classify the stream's `/DecodeParms` (if any) into a layout the M1 path
 /// decodes, or `None` (skip). Only the direct-dictionary form is accepted
 /// (arrays and indirect references are out of scope — lopdf ignored arrays up
-/// to 0.45 and still ignores a reference in 0.47, so such streams were never
+/// to 0.45 and still ignores a reference in 0.48, so such streams were never
 /// reliably decodable here), the predictor must be 1 (none) or PNG 10-15
 /// (TIFF Predictor 2 is out of scope), and for PNG predictors the declared
 /// Colors/Columns/BitsPerComponent must match the image dictionary or the row

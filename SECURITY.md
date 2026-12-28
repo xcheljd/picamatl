@@ -27,13 +27,13 @@ that backs that claim:
    inside the compiled C JPEG codec. The next point is the defence against
    the second. Mitigation for the last is narrow
    attack surface (a JPEG codec is not a PostScript interpreter) plus
-   decode-back verification with independent decoders.
+   decode-back verification.
 
 2. **Decompression-bomb guards.** Every full-raster decode checks a
    pre-decoded byte ceiling *before* allocating; malformed dimensions or
    overflowing geometry decline rather than clamp. Bytes are not the only
    price: parsed objects are far larger than their text, so object and
-   content streams are counted in tokens before they are parsed, and content
+   content streams are counted in tokens before they are kept in memory, and content
    is then read one operation at a time; walks that
    revisit a stream are bounded by the bytes they process; and a JPEG is
    priced by its scans and coefficient storage as well as its raster
@@ -44,9 +44,13 @@ that backs that claim:
 3. **No network.** `optimize` performs zero I/O beyond the caller's bytes.
    The dependency tree contains no network crates.
 
-4. **Independent verification.** Re-encoded candidates are decoded back and
-   compared against the exact pixels submitted, using decoders other than
-   the one that produced the candidate.
+4. **Decode-back verification.** Re-encoded candidates are decoded again and
+   compared with the pixels that went in: exactly for lossless formats,
+   within a wide tolerance for JPEG, where it catches gross failures only.
+   The decoder is often from the same library as the encoder (mozjpeg for
+   JPEG, `fax` for CCITT) or our own (JBIG2), so a mistake both share would
+   pass. Independent readers (poppler, Ghostscript, jbig2dec) check the
+   results in development, not at run time.
 
 5. **Conservative decline.** Any parse uncertainty disables the affected
    transformation. So does an object the parser could not load: a rewrite

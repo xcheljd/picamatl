@@ -35,8 +35,8 @@ picamatl. Every feature below is a special case of it.
    with, is subset by the second run (17 bytes; pdf.js `issue16633.pdf`).
 5. **Verify by decode-back.** Every re-encoded candidate is decoded back and
    checked against the exact pixels handed to the encoder (geometry + channel
-   count + MAD ceiling). Cross-checked against independent decoders, never the
-   same library that produced it.
+   count + MAD ceiling). At run time the decoder may be the library that
+   encoded; independent decoders check the results in development.
 6. **Untrusted-input safety.** Malformed/truncated/crafted bytes decline, never
    corrupt. The CMYK-color-space bug class (writing 3 channels under a 4-channel
    `/ColorSpace`) is guarded by explicit dict/payload consistency checks.
@@ -57,12 +57,16 @@ proven by deriving lopdf's file key from it again), file key and first
 `/ID` string. There are no per-pass encryption declines: the old
 `is_encrypted()` checks guarded ciphertext bytes and could never fire.
 
-**Declines on the loaded document.** Before lopdf parses anything, the
-object streams are counted in tokens (`limits::objstm_token_limit`) and lopdf
-gets a per-stream cap. After loading, the input comes back unchanged when a
+**Declines on the loaded document.** Before the real load, a census load
+(`limits::load_limit`) lets lopdf find, decrypt and decode every object
+stream, counts its tokens and drops it; a document past the budget is not
+parsed. After loading, the input comes back unchanged when a
 page's `/Contents` did not load, or when anything reachable from the trailer
 refers to an object the cross-reference data lists as in use but lopdf
-skipped (`lost_objects`): a rewrite would lose it for good. `src/intake.rs`
+skipped (`lost_objects`): a rewrite would lose it for good. The same goes for
+a stream whose `/Length` could not be read, which lopdf leaves empty; for a
+page the tree lists twice; and for page templates, whose hidden pages turn
+off font subsetting and image downsampling only. `src/intake.rs`
 holds the doubts about a load that succeeded: cross-reference data rebuilt by
 scanning in a file that may hold two versions of an object, an unreadable update whose old copy an object stream supplied, an
 object that is only a reference, a number too large for a double, and a file
@@ -298,12 +302,12 @@ unchanged: a PDF/A-1 rewrite that is not strictly smaller ships the input.
 
 ## Source layout
 
-Line counts are `wc -l` at 0.4.8 and include each module's unit tests; those
+Line counts are `wc -l` at 0.4.10 and include each module's unit tests; those
 of `lib.rs` are in `tests.rs`.
 
 | File | Lines | What lives there |
 |---|---|---|
-| `src/lib.rs` | ~5.5K | The orchestrator: `OptimizeOptions`, the `plan_*` family, `try_optimize`, the fail-safe boundary, the `fuzz_api` module (`fuzzing` feature only) |
+| `src/lib.rs` | ~5.6K | The orchestrator: `OptimizeOptions`, the `plan_*` family, `try_optimize`, the fail-safe boundary, the `fuzz_api` module (`fuzzing` feature only) |
 | `src/tests.rs` | ~6.8K | Tests of the pipeline and the planners in `lib.rs`, and the PDF builders other modules' tests share |
 | `src/fonts.rs` | ~4.4K | Font subsetting + Type1→CFF conversion, and the PDF/A decisions (`pdfa_declined`, `pdfa1_kept`) |
 | `src/type1.rs` | ~2.1K | Type1 interpreter |
@@ -322,12 +326,12 @@ of `lib.rs` are in `tests.rs`.
 | `src/truetype.rs` | ~0.8K | TrueType subset cmap synthesis |
 | `src/classify.rs` | ~0.7K | Line-art guard, the `--figure-dpi` figure classifier and the flat-ink mask test (D-M4), with their tuning constants |
 | `src/legacy.rs` | ~0.7K | Legacy-filter → Flate transcode: chain/parms rules, strict ASCII85/ASCIIHex/RunLength decoders |
-| `src/main.rs` | ~0.7K | CLI (every flag maps 1:1 to an `OptimizeOptions` builder method) and the atomic `--force` write |
+| `src/main.rs` | ~0.8K | CLI (every flag maps 1:1 to an `OptimizeOptions` builder method) and the atomic `--force` write |
 | `src/ccitt.rs` | ~0.6K | Strict CCITT G4 (T.6) decoder with `/EncodedByteAlign` support: own 2D line coding and bit positioning over the `fax` code tables (plus a fuzzing/test-only byte-aligned encoder) |
 | `src/placements.rs` | ~0.5K | How large every image is drawn, or that it cannot be known |
-| `src/intake.rs` | ~0.3K | Doubts about a document that did load |
+| `src/intake.rs` | ~0.5K | Doubts about a document that did load |
 | `src/jpx.rs` | ~0.3K | Prices a JPEG 2000 payload before the decoder allocates by its headers |
-| `src/limits.rs` | ~0.3K | Budgets a byte cap does not cover: tokens before parsing, bytes per walk, JPEG scans and coefficients |
+| `src/limits.rs` | ~0.4K | Budgets a byte cap does not cover: tokens before parsing, bytes per walk, JPEG scans and coefficients |
 | `src/lzw.rs` | ~0.4K | Strict, capped `/LZWDecode` decoder (EarlyChange 0/1) |
 | `src/deflate.rs` | ~0.2K | Deflate/inflate backends, the capped inflate, PNG row-filter codec |
 

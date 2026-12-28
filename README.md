@@ -370,8 +370,11 @@ Every flag maps 1:1 to an `OptimizeOptions` builder method — with one spelling
 exception: `--allow-lossy` drives `with_allow_lossy_reencode()`. All defaults —
 including the boolean flags' on/off state shown under `--help` — are read from
 `OptimizeOptions::default()` at runtime, so the CLI can never drift from the
-library. Non-PDF input is rejected by header sniffing; without `-o` or
-`--force` the input file is never overwritten. On success the CLI prints
+library. Non-PDF input is rejected by header sniffing. No input file is ever
+overwritten without `--force`: a file whose output would replace an input, or
+the output of another input, is reported and skipped. That includes the
+second run of a `--suffix` batch over the same folder; use `--output-dir` if
+you repeat a batch. On success the CLI prints
 input → output size, percent saved, and elapsed time — on **stderr**, like
 every other message it emits; stdout carries only `--help` and `--version`.
 
@@ -844,7 +847,7 @@ conditions.
 **Third-party code.** The embedded JPEG codec is
 [mozjpeg](https://github.com/mozilla/mozjpeg) (built on
 libjpeg-turbo), licensed under the
-[IJG license](https://www.ijg.org/files/copyright.htm) with an added
+[IJG license](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/main/README.ijg) with an added
 BSD-3-Clause component — a permissive, BSD-style license that requires this
 acknowledgment in derivative works' documentation. All other dependencies are
 MIT, Apache-2.0, BSD, Zlib, CC0, or the Unicode license — no copyleft code is

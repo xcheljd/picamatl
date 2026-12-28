@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **No input is overwritten without `--force`.** `--suffix` could replace
+  another PDF in the folder, `a.pdf` and `a.PDF` were written to one output,
+  and `./a.pdf` got past the check for `a.pdf`. Such files are now reported
+  and skipped, and the exit code is 1. A second run of a `--suffix` batch over
+  the same folder is such a case; use `--output-dir`.
+- Release downloads carry a signed build attestation
+  (`gh attestation verify <file> --repo xcheljd/picamatl`), and the tests run
+  on the tagged commit before anything is published.
+
+### Fixed
+
+- **A page could come out blank.** The data of a stream without a usable
+  `/Length` was not loaded, and the rewrite made that final. Such files now
+  come back unchanged.
+- **`--strip-metadata` and `--strip-private-data` did nothing when nothing
+  else in the file could be improved.** They now count as work of their own,
+  and also reach `/Metadata` and `/PieceInfo` in nested dictionaries. A run
+  that cannot make the file smaller still returns the input, and now says that
+  nothing was stripped.
+- `--strip-accessibility` kept the structure tree, alternate texts included,
+  when a bookmark or link pointed into it.
+- **Small crafted files could use gigabytes of memory or run for minutes**: by
+  many fonts sharing one large stream, overlapping character maps, object
+  streams with unusual filters, index entries in a damaged file (new in
+  0.4.9), long chains of duplicate objects and long shared lists; also with
+  `--strip-hinting` and `--convert-type1`.
+- A page listed twice in the page tree could replace another page.
+- Fonts in the `/DR` of a single form field, and fonts of files with page
+  templates, are no longer subset: text typed or shown later needs the letters.
+- An update that was not completely saved is also left alone when its data
+  contains the word `startxref`.
+- `--suffix "-small"`, the documented spelling, was rejected. A closed or full
+  stderr stopped a batch. File names over about 224 bytes failed. An output
+  that is a pipe or device is written to instead of replaced.
+- The documentation overstated two things: decode-back checks often use the
+  decoder of the same library, and a thread pool does not limit the calls that
+  run at once.
+
 ## [0.4.9] - 2026-12-27
 
 ### Added
