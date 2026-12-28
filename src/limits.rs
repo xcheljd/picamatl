@@ -14,9 +14,7 @@
 //! Exceeding a budget always means "leave this alone", never an error.
 
 use lopdf::content::{Content, ContentOperations, Operation};
-
-use crate::deflate::inflate_capped;
-use crate::serialize::find_sub;
+use lopdf::{Document, LoadOptions, Object, ObjectId};
 
 /// Most tokens one content stream may hold and still be parsed.
 pub(crate) const MAX_CONTENT_TOKENS: usize = 4_000_000;
@@ -29,12 +27,12 @@ pub(crate) fn objstm_token_limit(file_len: usize) -> usize {
     file_len.clamp(4_000_000, 16_000_000)
 }
 
-/// Largest decoded object or cross-reference stream lopdf may load. The token
-/// budget above cannot see an encrypted object stream; this bounds it.
-pub(crate) const MAX_LOAD_STREAM_BYTES: usize = 32 * 1024 * 1024;
-
 /// Most content bytes one document-wide walk may inflate and parse.
 pub(crate) const MAX_WALK_BYTES: usize = 1 << 30;
+
+/// Most times pages may name a content stream that was named before. Real
+/// files share a few short streams per page.
+pub(crate) const MAX_REPEATED_CONTENTS: usize = 200_000;
 
 /// Largest coefficient storage a progressive JPEG may need.
 const MAX_JPEG_COEFFICIENT_BYTES: u64 = 1 << 29;
@@ -68,54 +66,77 @@ pub(crate) fn token_count(bytes: &[u8], limit: usize) -> usize {
     count
 }
 
-/// False when the object streams hold more tokens than
-/// [`objstm_token_limit`]: the document must not be parsed.
-pub(crate) fn object_streams_affordable(input: &[u8]) -> bool {
-    let limit = objstm_token_limit(input.len());
-    let mut tokens = 0usize;
-    visit_objstm_payloads(input, |payload| {
-        tokens = tokens.saturating_add(token_count(payload, limit));
-        tokens <= limit
-    });
-    tokens <= limit
+/// Largest decoded object or cross-reference stream lopdf may load.
+pub(crate) const MAX_LOAD_STREAM_BYTES: usize = 32 << 20;
+
+/// What the object streams seen so far hold.
+#[derive(Clone, Copy, Default)]
+struct Census {
+    limit: usize,
+    tokens: usize,
+    bytes: usize,
 }
 
-/// Call `visit` with the inflated payload of every `FlateDecode` object
-/// stream in the raw input, one at a time (so only one is ever in memory),
-/// until it returns `false`.
-fn visit_objstm_payloads(input: &[u8], mut visit: impl FnMut(&[u8]) -> bool) {
-    let mut from = 0;
-    while let Some(tag_at) = find_sub(input, b"/ObjStm", from) {
-        from = tag_at + 1;
-        // An object header sits a few dozen bytes before its `/ObjStm` entry;
-        // bounding the backward search keeps this linear over the whole file
-        // rather than quadratic in the number of object streams.
-        let window = tag_at.saturating_sub(4096);
-        let payload = (|| {
-            let dict_start = input
-                .get(window..tag_at)
-                .and_then(|head| head.windows(3).rposition(|w| w == b"obj"))
-                .map(|at| window + at)?;
-            let stream_at = find_sub(input, b"stream", tag_at)?;
-            let dict = input.get(dict_start..stream_at)?;
-            if find_sub(dict, b"FlateDecode", 0).is_none()
-                || find_sub(dict, b"/DecodeParms", 0).is_some()
-            {
-                return None;
+impl Census {
+    fn affordable(&self) -> bool {
+        self.tokens <= self.limit && self.bytes <= MAX_WALK_BYTES
+    }
+}
+
+thread_local! {
+    // lopdf takes a plain function as its load filter and, built without its
+    // `rayon` feature, calls it on the loading thread.
+    static CENSUS: std::cell::Cell<Census> = const {
+        std::cell::Cell::new(Census { limit: 0, tokens: 0, bytes: 0 })
+    };
+}
+
+/// The largest stream the document may be loaded with, or `None` when its
+/// object streams hold more tokens than [`objstm_token_limit`]: it must not
+/// be parsed.
+///
+/// Loads the file with a filter that counts each object stream and drops
+/// every object, so lopdf itself finds, decrypts and decodes the streams.
+pub(crate) fn load_limit(input: &[u8]) -> Option<usize> {
+    fn count(_: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
+        let Object::Stream(stream) = object else {
+            return None;
+        };
+        let mut census = CENSUS.get();
+        if stream.dict.has_type(b"ObjStm") && census.affordable() {
+            if let Ok(payload) = stream.get_plain_content_with_limit(MAX_LOAD_STREAM_BYTES) {
+                census.tokens += token_count(&payload, census.limit);
+                census.bytes = census.bytes.saturating_add(payload.len());
+                CENSUS.set(census);
             }
-            let mut at = stream_at + b"stream".len();
-            if input.get(at) == Some(&b'\r') {
-                at += 1;
-            }
-            if input.get(at) == Some(&b'\n') {
-                at += 1;
-            }
-            inflate_capped(input.get(at..)?, MAX_LOAD_STREAM_BYTES)
-        })();
-        if payload.is_some_and(|payload| !visit(&payload)) {
-            return;
+        }
+        None
+    }
+    // While it loads, lopdf may parse an object stream before the filter sees
+    // it, to look up a `/Length`. Hence a lower limit for the census, which
+    // the load must keep when the census could not read the file as it is.
+    let cautious = input.len().clamp(4 << 20, MAX_LOAD_STREAM_BYTES);
+    let mut limit = MAX_LOAD_STREAM_BYTES;
+    // lopdf rebuilds the cross-reference data of a file whose page tree does
+    // not load, and may then read other object streams.
+    for force_reconstruct in [false, true] {
+        CENSUS.set(Census {
+            limit: objstm_token_limit(input.len()),
+            ..Census::default()
+        });
+        let mut options = LoadOptions::with_filter(count);
+        options.max_decompressed_size = Some(cautious);
+        options.force_reconstruct = force_reconstruct;
+        let as_asked = Document::load_mem_with_options(input, options)
+            .is_ok_and(|doc| doc.xref_recovery.is_some() == force_reconstruct);
+        if !CENSUS.get().affordable() {
+            return None;
+        }
+        if !as_asked {
+            limit = cautious;
         }
     }
+    Some(limit)
 }
 
 /// Operator appended to a stream to prove the parser reached its end.

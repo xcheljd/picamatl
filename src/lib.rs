@@ -217,7 +217,7 @@ pub mod fuzz_api {
         }
     }
     pub fn cffhint(d: &[u8], drop: bool) -> Option<Vec<u8>> {
-        crate::cffhint::strip_hints(d, drop)
+        crate::cffhint::strip_hints(d, drop, &mut crate::cffhint::TRACE_BUDGET.clone())
     }
     /// Every TrueType entry point that reads untrusted sfnt bytes.
     pub fn truetype(d: &[u8]) {
@@ -231,8 +231,8 @@ pub mod fuzz_api {
     /// A whole CFF font: hint stripping both ways, then a self-merge (the
     /// merge parses both fragments fully and checks glyph conflicts).
     pub fn cff_font(d: &[u8]) {
-        let _ = crate::cffhint::strip_hints(d, false);
-        let _ = crate::cffhint::strip_hints(d, true);
+        let _ = cffhint(d, false);
+        let _ = cffhint(d, true);
         let _ = crate::cffmerge::has_empty_builtin_encoding(d);
         let _ = crate::cffmerge::merge_type1c(&[d, d], false);
     }
@@ -3447,7 +3447,10 @@ fn is_page_node(obj: &Object) -> bool {
 fn identity_objects(doc: &Document) -> HashSet<ObjectId> {
     fn members(doc: &Document, value: &Object, out: &mut HashSet<ObjectId>) {
         if let Object::Reference(id) = value {
-            out.insert(*id);
+            // Many objects may name one long array.
+            if !out.insert(*id) {
+                return;
+            }
         }
         if let Object::Array(items) = resolve(doc, value) {
             out.extend(items.iter().filter_map(|i| i.as_reference().ok()));
@@ -3544,6 +3547,28 @@ fn dedup_objects(doc: &mut Document) -> bool {
     // consistent before renumber_objects().
     for id in remap.keys() {
         doc.objects.remove(id);
+    }
+    true
+}
+
+/// Run [`dedup_objects`] and [`dedup_streams`] until neither merges anything.
+/// False when that takes too long: two parallel chains of references merge one
+/// link per round, and every round reads the whole document. Stopping early
+/// would leave the rest to the next run, so the document is given up instead.
+fn dedup_to_fixpoint(doc: &mut Document) -> bool {
+    const FREE_ROUNDS: usize = 100;
+    const MAX_VISITS: usize = 4_000_000;
+    let mut visits = 0usize;
+    for round in 0.. {
+        if round >= FREE_ROUNDS {
+            visits += doc.objects.len();
+            if visits > MAX_VISITS {
+                return false;
+            }
+        }
+        if !(dedup_objects(doc) | dedup_streams(doc)) {
+            break;
+        }
     }
     true
 }
@@ -3679,6 +3704,88 @@ fn content_stream_plain(doc: &Document, stream: &lopdf::Stream) -> Option<Vec<u8
             inflate_capped(&stream.content, MAX_REDEFLATE_BYTES)
         }
     }
+}
+
+/// Remove `key`, `/Metadata` or `/PieceInfo`, from every dictionary. True when
+/// there was one.
+///
+/// Inside an object the name may also be someone's choice, as for a font or an
+/// image in a resource dictionary. Those are kept: neither a metadata stream
+/// nor a page-piece dictionary has their `/Type` or `/Subtype`.
+fn strip_key(doc: &mut Document, key: &[u8]) -> bool {
+    fn named(dict: &lopdf::Dictionary) -> bool {
+        let name = |key: &[u8]| dict.get(key).and_then(Object::as_name).ok();
+        matches!(name(b"Subtype"), Some(n) if n != b"XML")
+            || matches!(name(b"Type"), Some(n) if n != b"Metadata")
+    }
+    fn visit(obj: &mut Object, key: &[u8], kept: &HashSet<ObjectId>, top: bool) -> bool {
+        let dict = match obj {
+            Object::Array(items) => {
+                return items
+                    .iter_mut()
+                    .fold(false, |found, item| visit(item, key, kept, false) | found)
+            }
+            Object::Dictionary(dict) => dict,
+            Object::Stream(stream) => &mut stream.dict,
+            _ => return false,
+        };
+        let keep = !top
+            && match dict.get(key) {
+                Ok(Object::Reference(id)) => kept.contains(id),
+                Ok(Object::Dictionary(value)) => named(value),
+                _ => false,
+            };
+        let mut found = !keep && dict.remove(key).is_some();
+        for (_, value) in dict.iter_mut() {
+            found |= visit(value, key, kept, false);
+        }
+        found
+    }
+    let kept: HashSet<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|(_, obj)| match obj {
+            Object::Dictionary(dict) => named(dict),
+            Object::Stream(stream) => named(&stream.dict),
+            // Such as the colour space `[/ICCBased 5 0 R]`.
+            _ => true,
+        })
+        .map(|(&id, _)| id)
+        .collect();
+    doc.objects
+        .values_mut()
+        .fold(false, |found, obj| visit(obj, key, &kept, true) | found)
+}
+
+/// Remove the links into the structure tree that would keep it, and its
+/// alternate texts, alive: `/SE` of outline items, and `/SD` wherever the
+/// ordinary destination `/D` is beside it.
+fn strip_structure_links(doc: &mut Document) {
+    fn visit(obj: &mut Object) {
+        let dict = match obj {
+            Object::Array(items) => return items.iter_mut().for_each(visit),
+            Object::Dictionary(dict) => dict,
+            Object::Stream(stream) => &mut stream.dict,
+            _ => return,
+        };
+        if dict.has(b"Title") {
+            dict.remove(b"SE");
+        }
+        if dict.has(b"D") {
+            dict.remove(b"SD");
+        }
+        dict.iter_mut().for_each(|(_, value)| visit(value));
+    }
+    doc.objects.values_mut().for_each(visit);
+}
+
+/// Whether the document holds page templates (ISO 32000-1 12.7.6): pages
+/// outside the page tree, which scripts copy into it and no walk here reads.
+fn has_page_templates(doc: &Document) -> bool {
+    doc.catalog()
+        .and_then(|catalog| catalog.get(b"Names"))
+        .and_then(|names| resolve(doc, names).as_dict())
+        .is_ok_and(|names| names.has(b"Templates"))
 }
 
 /// Count how many `Object::Reference`s point at each object id, across every
@@ -4262,7 +4369,7 @@ fn for_each_reference(obj: &mut Object, visit: &mut impl FnMut(&mut Object)) {
 /// from the trailer, to an object the cross-reference data lists as in use
 /// but lopdf skipped as unreadable. Another reader may recover that object;
 /// a rewrite would lose it for good.
-fn lost_objects(doc: &Document) -> bool {
+fn lost_objects(doc: &Document, input: &[u8]) -> bool {
     use lopdf::xref::XrefEntry;
     fn refs(obj: &Object, out: &mut Vec<ObjectId>) {
         match obj {
@@ -4283,6 +4390,7 @@ fn lost_objects(doc: &Document) -> bool {
             continue;
         }
         match doc.objects.get(&id) {
+            Some(Object::Stream(s)) if !intake::stream_loaded(doc, s, input) => return true,
             Some(obj) => refs(obj, &mut pending),
             // Offset 0 is how some producers write an unused entry.
             None => match doc.reference_table.get(id.0) {
@@ -4330,14 +4438,14 @@ type OptimizeOutcome = (Option<Vec<u8>>, Vec<SignatureInfo>);
 fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcome, lopdf::Error> {
     #[cfg(test)]
     tests::panic_if_armed();
-    if !limits::object_streams_affordable(input) {
+    let Some(load_limit) = limits::load_limit(input) else {
         // Parsing them could exhaust memory, which nothing below could turn
         // into a pass-through.
         return Ok((None, Vec::new()));
-    }
+    };
     let mut doc = Document::load_mem_with_options(
         input,
-        lopdf::LoadOptions::with_max_decompressed_size(limits::MAX_LOAD_STREAM_BYTES),
+        lopdf::LoadOptions::with_max_decompressed_size(load_limit),
     )?;
 
     // Signature detection. Every save path re-serializes from scratch, so a
@@ -4377,7 +4485,18 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // Viewers with more forgiving recovery still render such files; a rewrite
     // from our (lossy) parse would serialize the loss as a blank page. The
     // whole document is declined, byte-identical passthrough.
+    //
+    // Declined as well: a page the tree lists twice, because lopdf renumbers
+    // pages by their position and one copy would replace another page; and
+    // pages that name the same streams over and over, because every walk below
+    // expands each page's list.
+    let mut pages: HashSet<ObjectId> = HashSet::new();
+    let mut content_ids: HashSet<ObjectId> = HashSet::new();
+    let mut repeats = 0usize;
     for (_, page_id) in doc.get_pages() {
+        if !pages.insert(page_id) {
+            return Ok((None, signatures));
+        }
         let has_contents = doc
             .get_object(page_id)
             .and_then(Object::as_dict)
@@ -4394,9 +4513,13 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         {
             return Ok((None, signatures));
         }
+        repeats += ids.iter().filter(|&&id| !content_ids.insert(id)).count();
+        if repeats > limits::MAX_REPEATED_CONTENTS {
+            return Ok((None, signatures));
+        }
     }
 
-    if lost_objects(&doc) || intake::doubtful(&doc, input) {
+    if lost_objects(&doc, input) || intake::doubtful(&doc, input) {
         return Ok((None, signatures));
     }
 
@@ -4573,11 +4696,16 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // may have collapsed repeated images or identical embedded font programs
     // even when nothing needed downsampling, and discarding that would throw
     // away a real size win.
+    //
+    // The strips count too: whoever asks for them wants the data gone.
+    let stripped = (options.strip_metadata && strip_key(&mut doc, b"Metadata"))
+        | (options.strip_private_data && strip_key(&mut doc, b"PieceInfo"));
     let nothing_else_qualified = replacements.is_empty()
         && font_plans.is_empty()
         && bitonal_plans.is_empty()
         && jpx_plans.is_empty()
         && !options.strip_accessibility
+        && !stripped
         && !merged_streams
         && !merged_decoded
         && !minified
@@ -4786,22 +4914,15 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
             catalog.remove(b"MarkInfo");
             catalog.remove(b"Lang");
         }
+        strip_structure_links(&mut doc);
     }
 
     // Optionally drop every XMP packet. Producers that stamp a full packet on
     // each page and XObject can spend a double-digit percentage of the file on
     // metadata no viewer reads to render (adobe-spec: 134 packets, 860 KB,
     // 12% of the optimized output). The reference is what costs bytes; the
-    // orphaned streams themselves go in `prune_objects()` below.
-    if options.strip_metadata {
-        for object in doc.objects.values_mut() {
-            match object {
-                Object::Dictionary(dict) => dict.remove(b"Metadata"),
-                Object::Stream(stream) => stream.dict.remove(b"Metadata"),
-                _ => None,
-            };
-        }
-    }
+    // orphaned streams themselves go in `prune_objects()` below. It runs above,
+    // before the check for any work at all.
 
     // Optionally drop every page-piece dictionary (ISO 32000-1 14.5): private
     // data an authoring application keeps beside the page it rendered.
@@ -4811,16 +4932,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // dropping it costs round-trip editability in the producing application
     // and nothing else, which is why it is opt-in. As with `/Metadata`, only
     // the reference is removed here — `prune_objects()` below collects the
-    // orphaned streams.
-    if options.strip_private_data {
-        for object in doc.objects.values_mut() {
-            match object {
-                Object::Dictionary(dict) => dict.remove(b"PieceInfo"),
-                Object::Stream(stream) => stream.dict.remove(b"PieceInfo"),
-                _ => None,
-            };
-        }
-    }
+    // orphaned streams. It runs above as well.
 
     // Drop Form XObject keys that only restate their default (`/Matrix
     // [1 0 0 1 0 0]`, `/FormType 1`). Before the dedup fixpoint, so two forms
@@ -4841,19 +4953,15 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // breaking idempotence. Terminates: every iteration that continues has
     // strictly removed at least one object. Runs before prune so the orphan
     // cleanup sees an already-compacted object set.
-    loop {
-        let merged_dicts = dedup_objects(&mut doc);
-        let merged_more_streams = dedup_streams(&mut doc);
-        if !merged_dicts && !merged_more_streams {
-            break;
-        }
+    if !dedup_to_fixpoint(&mut doc) {
+        return Ok((None, signatures));
     }
     // Share byte-identical direct `/Resources` dicts of forms through one
     // indirect object. AFTER the fixpoint, so the dicts' references are
     // already canonical (see `formslim::share_form_resources`); a shared dict
     // equal to an existing object then merges in the fixpoint re-run.
-    if formslim::share_form_resources(&mut doc, form_gate) {
-        while dedup_objects(&mut doc) | dedup_streams(&mut doc) {}
+    if formslim::share_form_resources(&mut doc, form_gate) && !dedup_to_fixpoint(&mut doc) {
+        return Ok((None, signatures));
     }
 
     // Drop orphaned objects, then Flate-compress any uncompressed content
@@ -4895,7 +5003,9 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // touches keeps the "declined everything => your exact bytes" contract.
     let refiltered = refilter_flate_images(&mut doc, options.deflate_backend, pdfa);
     if !refiltered.is_empty() {
-        while dedup_objects(&mut doc) | dedup_streams(&mut doc) {}
+        if !dedup_to_fixpoint(&mut doc) {
+            return Ok((None, signatures));
+        }
         doc.prune_objects();
     }
     redeflate_flate_streams(&mut doc, options.deflate_backend, pdfa, &refiltered);

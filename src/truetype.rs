@@ -63,17 +63,15 @@ pub(crate) fn parse_cmap(font: &[u8]) -> Option<Vec<CmapSubtable>> {
     let table = font.get(cmap_off..)?;
     let record_count = usize::from(be16(table, 2)?);
     let mut out = Vec::with_capacity(record_count);
-    let mut total = 0usize;
+    // Entries read, not entries kept: segments may overlap, and records may
+    // name one subtable many times.
+    let mut budget = MAX_CMAP_ENTRIES;
     for i in 0..record_count {
         let rec = 4 + i * 8;
         let platform = be16(table, rec)?;
         let encoding = be16(table, rec + 2)?;
         let offset = be32(table, rec + 4)? as usize;
-        let map = parse_subtable(table.get(offset..)?)?;
-        total = total.checked_add(map.len())?;
-        if total > MAX_CMAP_ENTRIES {
-            return None;
-        }
+        let map = parse_subtable(table.get(offset..)?, &mut budget)?;
         out.push(CmapSubtable {
             platform,
             encoding,
@@ -83,10 +81,15 @@ pub(crate) fn parse_cmap(font: &[u8]) -> Option<Vec<CmapSubtable>> {
     Some(out)
 }
 
-fn parse_subtable(data: &[u8]) -> Option<BTreeMap<u32, u16>> {
+fn parse_subtable(data: &[u8], budget: &mut usize) -> Option<BTreeMap<u32, u16>> {
     let mut map = BTreeMap::new();
+    let mut spend = |entries: usize| {
+        *budget = budget.checked_sub(entries)?;
+        Some(())
+    };
     match be16(data, 0)? {
         0 => {
+            spend(256)?;
             for code in 0u32..256 {
                 let gid = u16::from(*data.get(6 + code as usize)?);
                 if gid != 0 {
@@ -106,6 +109,7 @@ fn parse_subtable(data: &[u8]) -> Option<BTreeMap<u32, u16>> {
                 if start > end {
                     return None;
                 }
+                spend(usize::from(end - start) + 1)?;
                 let delta = be16(data, delta_base + seg * 2)?;
                 let range_off = be16(data, range_base + seg * 2)?;
                 for code in start..=end {
@@ -129,15 +133,13 @@ fn parse_subtable(data: &[u8]) -> Option<BTreeMap<u32, u16>> {
                     if gid != 0 {
                         map.insert(u32::from(code), gid);
                     }
-                    if map.len() > MAX_CMAP_ENTRIES {
-                        return None;
-                    }
                 }
             }
         }
         6 => {
             let first = u32::from(be16(data, 6)?);
             let count = usize::from(be16(data, 8)?);
+            spend(count)?;
             for i in 0..count {
                 let gid = be16(data, 10 + i * 2)?;
                 if gid != 0 {
@@ -155,9 +157,7 @@ fn parse_subtable(data: &[u8]) -> Option<BTreeMap<u32, u16>> {
                 if start > end || end > 0x10_FFFF {
                     return None;
                 }
-                if map.len() + (end - start) as usize + 1 > MAX_CMAP_ENTRIES {
-                    return None;
-                }
+                spend((end - start) as usize + 1)?;
                 for code in start..=end {
                     let gid = start_gid.wrapping_add(code - start);
                     if gid != 0 {
@@ -597,14 +597,20 @@ mod tests {
     fn format4_roundtrips_through_parser() {
         let map = sample_map(&[(0x20, 1), (0x21, 2), (0x22, 3), (0x41, 9), (0x2022, 4)]);
         let body = build_format4(&map).unwrap();
-        assert_eq!(parse_subtable(&body).unwrap(), map);
+        assert_eq!(
+            parse_subtable(&body, &mut MAX_CMAP_ENTRIES.clone()).unwrap(),
+            map
+        );
     }
 
     #[test]
     fn format6_roundtrips_through_parser() {
         let map = sample_map(&[(0x20, 5), (0x7E, 2), (0xCA, 7)]);
         let body = build_format6(&map);
-        assert_eq!(parse_subtable(&body).unwrap(), map);
+        assert_eq!(
+            parse_subtable(&body, &mut MAX_CMAP_ENTRIES.clone()).unwrap(),
+            map
+        );
     }
 
     /// Minimal two-table sfnt (`head`, `name`) whose `name` body is `body`.
@@ -758,7 +764,13 @@ mod tests {
     #[test]
     fn empty_map_still_builds_valid_tables() {
         let map = BTreeMap::new();
-        assert_eq!(parse_subtable(&build_format4(&map).unwrap()).unwrap(), map);
-        assert_eq!(parse_subtable(&build_format6(&map)).unwrap(), map);
+        assert_eq!(
+            parse_subtable(&build_format4(&map).unwrap(), &mut MAX_CMAP_ENTRIES.clone()).unwrap(),
+            map
+        );
+        assert_eq!(
+            parse_subtable(&build_format6(&map), &mut MAX_CMAP_ENTRIES.clone()).unwrap(),
+            map
+        );
     }
 }

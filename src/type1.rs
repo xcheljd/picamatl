@@ -44,6 +44,9 @@ use crate::encodings;
 const MAX_SUBR_DEPTH: usize = 32;
 /// Executed-token bound per glyph; a charstring beyond this is pathological.
 const MAX_GLYPH_TOKENS: usize = 1 << 20;
+/// Executed-token bound for all glyphs of a font together. They are held in
+/// memory at once, and tiny glyphs may all call one long subroutine.
+const MAX_FONT_TOKENS: usize = 1 << 22;
 /// Operand-stack bound (the spec says 24; be tolerant, not unbounded).
 const MAX_STACK: usize = 96;
 /// Total stem-hint bound imposed by Type2 `hintmask`.
@@ -88,6 +91,8 @@ pub(crate) struct Type1Font {
     /// Decrypted subroutines (lenIV bytes already stripped).
     subrs: Vec<Vec<u8>>,
     private: PrivateHints,
+    /// What is left of [`MAX_FONT_TOKENS`].
+    tokens_left: std::cell::Cell<usize>,
 }
 
 impl Type1Font {
@@ -373,6 +378,7 @@ pub(crate) fn parse(data: &[u8]) -> Option<Type1Font> {
         charstrings: BTreeMap::new(),
         subrs: Vec::new(),
         private: PrivateHints::default(),
+        tokens_left: MAX_FONT_TOKENS.into(),
     };
     parse_private(&private, &mut font)?;
     if font.charstrings.is_empty() {
@@ -802,6 +808,8 @@ impl<'a> Interp<'a> {
             if self.tokens > MAX_GLYPH_TOKENS {
                 return None;
             }
+            let left = self.font.tokens_left.get().checked_sub(1)?;
+            self.font.tokens_left.set(left);
             let b0 = code[pos];
             pos += 1;
             match b0 {
@@ -1749,6 +1757,7 @@ mod tests {
                 .collect(),
             subrs: Vec::new(),
             private: PrivateHints::default(),
+            tokens_left: MAX_FONT_TOKENS.into(),
         }
     }
 

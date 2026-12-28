@@ -21,7 +21,7 @@ pub(crate) fn doubtful(doc: &Document, input: &[u8]) -> bool {
     if rebuilt && !holds_one_revision(doc, input) {
         return true;
     }
-    if !rebuilt && ends_in_unfinished_update(input) {
+    if !rebuilt && ends_in_unfinished_update(doc, input) {
         return true;
     }
     doc.objects.values().any(|obj| {
@@ -32,13 +32,50 @@ pub(crate) fn doubtful(doc: &Document, input: &[u8]) -> bool {
         || mixes_encryption(doc, input)
 }
 
-/// Whether objects or a cross-reference table follow the last `startxref`: an
-/// update whose saving was cut short. The file opens as it was before, but a
-/// reader that scans finds the update.
-fn ends_in_unfinished_update(input: &[u8]) -> bool {
+/// Whether the data of a stream was read. lopdf resolves a `/Length` it cannot
+/// know while parsing afterwards, and leaves the stream empty, without an
+/// error, when there is none; nor does it check that the data then ends where
+/// `/Length` says. Viewers look for `endstream` and show the data.
+pub(crate) fn stream_loaded(doc: &Document, stream: &lopdf::Stream, input: &[u8]) -> bool {
+    let Some(start) = stream.start_position else {
+        return true;
+    };
+    if doc.was_encrypted() {
+        return false;
+    }
+    // lopdf counts from the header.
+    let header = find_sub(input, b"%PDF-", 0).unwrap_or(0);
+    header
+        .checked_add(start)
+        .and_then(|at| at.checked_add(stream.content.len()))
+        .and_then(|end| input.get(end..))
+        .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"endstream"))
+}
+
+/// Whether objects or a cross-reference table follow the `startxref` the file
+/// was read with: an update whose saving was cut short. The file opens as it
+/// was before, but a reader that scans finds the update.
+fn ends_in_unfinished_update(doc: &Document, input: &[u8]) -> bool {
     const KEY: &[u8] = b"startxref";
-    let last = input.windows(KEY.len()).rposition(|w| w == KEY);
-    last.is_some_and(|at| {
+    // The update's own data may hold the word too, so the number after it
+    // decides. Failing that, the last one.
+    let names_start = |at: usize| {
+        let digits = input[at + KEY.len()..].trim_ascii_start();
+        let end = digits.iter().position(|b| !b.is_ascii_digit());
+        ascii_number(&digits[..end.unwrap_or(digits.len())])
+            .is_some_and(|n| n as usize == doc.xref_start)
+    };
+    let mut from = 0;
+    let mut anchor = None;
+    let mut last = None;
+    while let Some(at) = find_sub(input, KEY, from) {
+        from = at + KEY.len();
+        last = Some(at);
+        if names_start(at) {
+            anchor = last;
+        }
+    }
+    anchor.or(last).is_some_and(|at| {
         let tail = &input[at + KEY.len()..];
         find_sub(tail, b"xref", 0).is_some()
             || plain_objects(tail).is_none_or(|numbers| !numbers.is_empty())
@@ -116,11 +153,12 @@ fn holds_one_revision(doc: &Document, input: &[u8]) -> bool {
     if !defined.is_subset(&loaded) {
         return false;
     }
-    let (rows, mut deleted) = classic_deletions(input).unwrap_or_default();
+    let (rows, deleted) = classic_deletions(input).unwrap_or_default();
     // Object 0 heads the free list, hence one row more than was read.
     if input.windows(18).filter(|w| is_free_entry(w)).count() > rows + 1 {
         return false;
     }
+    let mut indexes = Vec::new();
     for obj in doc.objects.values() {
         let Object::Stream(stream) = obj else {
             continue;
@@ -136,13 +174,15 @@ fn holds_one_revision(doc: &Document, input: &[u8]) -> bool {
                 return false;
             }
         } else if stream.dict.has_type(b"XRef") {
-            let Some(more) = stream_deletions(stream) else {
-                return false;
-            };
-            deleted.extend(more);
+            indexes.push(stream);
         }
     }
+    // Each index may name every object, over and over.
+    let mut budget = MAX_INDEX_BYTES;
     deleted.is_disjoint(&defined)
+        && indexes
+            .into_iter()
+            .all(|index| deletes_none(index, &defined, &mut budget) == Some(true))
 }
 
 /// Whether every `key` in the raw file is followed by the same `12 0 R`.
@@ -250,9 +290,16 @@ fn classic_deletions(input: &[u8]) -> Option<(usize, HashSet<u32>)> {
     Some((rows, deleted))
 }
 
-/// The objects a cross-reference stream calls deleted. `None` when it cannot
-/// be read.
-fn stream_deletions(stream: &lopdf::Stream) -> Option<HashSet<u32>> {
+/// Most bytes all cross-reference streams of a rebuilt file may decode to.
+const MAX_INDEX_BYTES: usize = 64 << 20;
+
+/// Whether a cross-reference stream calls none of the `defined` objects
+/// deleted. `None` when it cannot be read, or not within `budget` bytes.
+fn deletes_none(
+    stream: &lopdf::Stream,
+    defined: &HashSet<u32>,
+    budget: &mut usize,
+) -> Option<bool> {
     let ints = |key: &[u8]| -> Option<Vec<usize>> {
         let items = stream.dict.get(key).ok()?.as_array().ok()?;
         let ints = items.iter().map(|o| usize::try_from(o.as_i64().ok()?).ok());
@@ -271,11 +318,9 @@ fn stream_deletions(stream: &lopdf::Stream) -> Option<HashSet<u32>> {
         let size = stream.dict.get(b"Size").ok()?.as_i64().ok()?;
         vec![0, usize::try_from(size).ok()?]
     };
-    let payload = stream
-        .decompressed_content_with_limit(MAX_LOAD_STREAM_BYTES)
-        .ok()?;
+    let payload = stream.decompressed_content_with_limit(*budget).ok()?;
+    *budget -= payload.len();
     let mut rows = payload.chunks_exact((kind + second + third).max(1));
-    let mut deleted = HashSet::new();
     for range in ranges.chunks(2) {
         let &[first, count] = range else {
             return None;
@@ -283,12 +328,14 @@ fn stream_deletions(stream: &lopdf::Stream) -> Option<HashSet<u32>> {
         for n in 0..count {
             // Without a kind column every entry is in use.
             if rows.next()?.first() == Some(&0) && kind == 1 {
-                deleted.insert(u32::try_from(first.checked_add(n)?).ok()?);
+                let number = u32::try_from(first.checked_add(n)?).ok()?;
+                if number != 0 && defined.contains(&number) {
+                    return Some(false);
+                }
             }
         }
     }
-    deleted.remove(&0);
-    Some(deleted)
+    Some(true)
 }
 
 /// A real past the `f64` range: it would be written as `inf`.

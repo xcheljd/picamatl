@@ -223,7 +223,7 @@ fn bias(n: usize) -> i32 {
 /// the same outline with the same advance. `None` on anything the model does
 /// not cover (arithmetic/storage operators, an unresolvable subroutine index,
 /// runaway recursion), which declines the glyph rather than guessing.
-fn trace(cs: &[u8], lsubrs: &[Vec<u8>], gsubrs: &[Vec<u8>]) -> Option<Trace> {
+fn trace(cs: &[u8], lsubrs: &[Vec<u8>], gsubrs: &[Vec<u8>], budget: &mut usize) -> Option<Trace> {
     const MAX_DEPTH: usize = 10;
     const MAX_STEPS: usize = 200_000;
 
@@ -244,6 +244,7 @@ fn trace(cs: &[u8], lsubrs: &[Vec<u8>], gsubrs: &[Vec<u8>]) -> Option<Trace> {
         if steps > MAX_STEPS {
             return None;
         }
+        *budget = budget.checked_sub(1)?;
         let i = *pos;
         let b = code[i];
         if b >= 32 || b == 28 {
@@ -718,12 +719,19 @@ fn emit(font: &Font, charstrings: &[Vec<u8>], drop_private_hints: bool) -> Optio
     Some(out)
 }
 
-/// Every glyph's verification trace, in GID order.
-fn traces(font: &Font) -> Option<Vec<Trace>> {
-    font.charstrings
-        .iter()
-        .map(|cs| trace(cs, &font.lsubrs, &font.gsubrs))
-        .collect()
+/// Most operators and operands all traces of one document may take: small
+/// glyphs can call one long subroutine.
+pub(crate) const TRACE_BUDGET: usize = 100_000_000;
+
+/// Whether every glyph of both fonts can be traced, and traces the same.
+fn same_traces(a: &Font, b: &Font, budget: &mut usize) -> bool {
+    let mut one = |font: &Font, cs: &[u8]| trace(cs, &font.lsubrs, &font.gsubrs, budget);
+    a.charstrings.len() == b.charstrings.len()
+        && a.charstrings.iter().zip(&b.charstrings).all(|(x, y)| {
+            // One glyph at a time, so that only two traces are in memory.
+            let x = one(a, x);
+            x.is_some() && x == one(b, y)
+        })
 }
 
 /// Strip Type2 hints from a `Type1C` font program.
@@ -737,7 +745,11 @@ fn traces(font: &Font) -> Option<Vec<Trace>> {
 /// `drop_private_hints` additionally removes the Private DICT hinting keys
 /// (`BlueValues` and friends), which no longer describe anything once the
 /// charstring hints are gone.
-pub(crate) fn strip_hints(data: &[u8], drop_private_hints: bool) -> Option<Vec<u8>> {
+pub(crate) fn strip_hints(
+    data: &[u8],
+    drop_private_hints: bool,
+    budget: &mut usize,
+) -> Option<Vec<u8>> {
     let font = parse(data)?;
     // Hints inside subroutines would spread stem counts across call
     // boundaries this in-place rewrite does not follow.
@@ -749,7 +761,6 @@ pub(crate) fn strip_hints(data: &[u8], drop_private_hints: bool) -> Option<Vec<u
     {
         return None;
     }
-    let before = traces(&font)?;
 
     let mut charstrings: Vec<Vec<u8>> = Vec::with_capacity(font.charstrings.len());
     let mut stripped_any = false;
@@ -773,11 +784,7 @@ pub(crate) fn strip_hints(data: &[u8], drop_private_hints: bool) -> Option<Vec<u
     }
     // Verify what actually ships: re-parse the emitted bytes and trace them.
     let back = parse(&out)?;
-    if back.charstrings.len() != font.charstrings.len() {
-        return None;
-    }
-    let after = traces(&back)?;
-    (after == before).then_some(out)
+    same_traces(&font, &back, budget).then_some(out)
 }
 
 #[cfg(test)]
@@ -895,8 +902,8 @@ mod tests {
         let stripped = strip_charstring(&original).unwrap();
         assert!(stripped.len() < original.len());
         // The width must survive, now carried by rmoveto (3 operands).
-        let a = trace(&original, &[], &[]).unwrap();
-        let b = trace(&stripped, &[], &[]).unwrap();
+        let a = trace(&original, &[], &[], &mut TRACE_BUDGET.clone()).unwrap();
+        let b = trace(&stripped, &[], &[], &mut TRACE_BUDGET.clone()).unwrap();
         assert_eq!(a, b, "outline and width must be unchanged");
         assert_eq!(a.width, Some(55.0));
         assert_eq!(
@@ -926,8 +933,8 @@ mod tests {
         ]);
         let stripped = strip_charstring(&original).unwrap();
         assert_eq!(
-            trace(&original, &[], &[]).unwrap(),
-            trace(&stripped, &[], &[]).unwrap()
+            trace(&original, &[], &[], &mut TRACE_BUDGET.clone()).unwrap(),
+            trace(&stripped, &[], &[], &mut TRACE_BUDGET.clone()).unwrap()
         );
         // Nothing but the outline is left: 10 10 rmoveto 50 rlineto endchar.
         assert_eq!(
@@ -968,18 +975,20 @@ mod tests {
             ]),
         ];
         let font = build(&glyphs, &[]);
-        let stripped = strip_hints(&font, false).expect("must strip");
+        let stripped = strip_hints(&font, false, &mut TRACE_BUDGET.clone()).expect("must strip");
         assert!(stripped.len() < font.len());
-        let a = traces(&parse(&font).unwrap()).unwrap();
-        let b = traces(&parse(&stripped).unwrap()).unwrap();
-        assert_eq!(a, b);
+        let same = |other: &[u8]| {
+            let (a, b) = (parse(&font).unwrap(), parse(other).unwrap());
+            same_traces(&a, &b, &mut TRACE_BUDGET.clone())
+        };
+        assert!(same(&stripped));
         // The Private DICT keys are untouched with the flag off.
-        let with_private = strip_hints(&font, true).expect("must strip");
+        let with_private = strip_hints(&font, true, &mut TRACE_BUDGET.clone()).expect("must strip");
         assert!(
             with_private.len() < stripped.len(),
             "dropping BlueValues/StdHW must save more"
         );
-        assert_eq!(traces(&parse(&with_private).unwrap()).unwrap(), a);
+        assert!(same(&with_private));
     }
 
     #[test]
@@ -1001,7 +1010,7 @@ mod tests {
             &[OP_HSTEM as u8],
             &[OP_RETURN as u8],
         ])];
-        assert!(strip_hints(&build(&glyphs, &subrs), false).is_none());
+        assert!(strip_hints(&build(&glyphs, &subrs), false, &mut TRACE_BUDGET.clone()).is_none());
     }
 
     #[test]
@@ -1054,14 +1063,14 @@ mod tests {
         for path in &entries {
             let data = std::fs::read(path).unwrap();
             cur += data.len();
-            match strip_hints(&data, true) {
+            match strip_hints(&data, true, &mut TRACE_BUDGET.clone()) {
                 Some(out) => {
                     // strip_hints already gates on this; assert it here too so
                     // a corpus run is a real verification, not just a report.
-                    let before = traces(&parse(&data).unwrap()).unwrap();
-                    let after = traces(&parse(&out).unwrap()).unwrap();
-                    assert_eq!(before, after, "outline mismatch in {}", path.display());
-                    glyphs += before.len();
+                    let (a, b) = (parse(&data).unwrap(), parse(&out).unwrap());
+                    let same = same_traces(&a, &b, &mut TRACE_BUDGET.clone());
+                    assert!(same, "outline mismatch in {}", path.display());
+                    glyphs += a.charstrings.len();
                     new += out.len();
                     done += 1;
                 }
@@ -1081,8 +1090,8 @@ mod tests {
 
     #[test]
     fn garbage_declines() {
-        assert!(strip_hints(b"", false).is_none());
-        assert!(strip_hints(&[1u8; 64], false).is_none());
-        assert!(strip_hints(&[0xFFu8; 256], false).is_none());
+        assert!(strip_hints(b"", false, &mut TRACE_BUDGET.clone()).is_none());
+        assert!(strip_hints(&[1u8; 64], false, &mut TRACE_BUDGET.clone()).is_none());
+        assert!(strip_hints(&[0xFFu8; 256], false, &mut TRACE_BUDGET.clone()).is_none());
     }
 }

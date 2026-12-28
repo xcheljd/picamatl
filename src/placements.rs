@@ -489,6 +489,10 @@ pub(crate) fn collect_placements(doc: &Document) -> HashMap<ObjectId, (f32, f32)
         ops: 0,
         bytes: 0,
     };
+    // Hidden pages may draw an image larger than any page does.
+    if crate::has_page_templates(doc) {
+        return HashMap::new();
+    }
     let none = Rc::new(XObjects::new());
     for (_, page_id) in doc.get_pages() {
         let names = xobject_names(doc, page_resources(doc, page_id), &none);

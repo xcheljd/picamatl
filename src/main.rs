@@ -62,6 +62,15 @@ fn defaults_blurb() -> String {
     )
 }
 
+/// `eprintln!` that ignores a closed or full stderr: a message nobody can
+/// read must not stop a batch.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 #[derive(Parser)]
 #[command(
     name = "picamatl",
@@ -93,7 +102,7 @@ struct Cli {
     /// Batch/rename mode: append this suffix to the stem, e.g. --suffix
     /// "-small" turns report.pdf into report-small.pdf (written beside the
     /// input unless --output-dir is also given)
-    #[arg(long, value_name = "SUFFIX")]
+    #[arg(long, value_name = "SUFFIX", allow_hyphen_values = true)]
     suffix: Option<String>,
 
     /// Target resolution (DPI) for over-resolution images; <= 0 disables
@@ -374,6 +383,10 @@ fn options_from(cli: &Cli) -> OptimizeOptions {
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let existing = std::fs::metadata(path).ok();
+    if existing.as_ref().is_some_and(|m| !m.is_file()) {
+        // A pipe or a device: written to, not replaced.
+        return std::fs::write(path, bytes);
+    }
     let target = match existing {
         Some(_) => std::fs::canonicalize(path)?,
         None => path.to_path_buf(),
@@ -402,10 +415,6 @@ fn create_temporary(
     private: bool,
 ) -> std::io::Result<(PathBuf, std::fs::File)> {
     use std::hash::{BuildHasher, Hasher};
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -421,7 +430,7 @@ fn create_temporary(
         let random = std::collections::hash_map::RandomState::new()
             .build_hasher()
             .finish();
-        let tmp = target.with_file_name(format!(".{name}.{random:016x}.picamatl-tmp"));
+        let tmp = target.with_file_name(format!(".{random:016x}.picamatl-tmp"));
         match options.open(&tmp) {
             Ok(file) => return Ok((tmp, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
@@ -509,7 +518,60 @@ fn signature_warning(signatures: &[SignatureInfo]) -> String {
     )
 }
 
-fn optimize_one(input: &std::path::Path, cli: &Cli) -> Result<(), String> {
+/// One file under every spelling of its path. For a file that does not exist
+/// yet, its real directory and its name.
+fn same_place(path: &std::path::Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let parent = match path.parent() {
+        Some(parent) if parent != std::path::Path::new("") => parent,
+        _ => std::path::Path::new("."),
+    };
+    match (std::fs::canonicalize(parent), path.file_name()) {
+        (Ok(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// The files a run must not write to: every input, and what it has already
+/// written.
+struct Taken {
+    inputs: Vec<PathBuf>,
+    outputs: Vec<PathBuf>,
+}
+
+impl Taken {
+    /// Claim `output` for `input`, or say why it cannot be written.
+    fn claim(
+        &mut self,
+        input: &std::path::Path,
+        output: &std::path::Path,
+        force: bool,
+    ) -> Result<(), String> {
+        let place = same_place(output);
+        let shown = output.display();
+        if place == same_place(input) {
+            if !force {
+                return Err(format!("refusing to overwrite {shown} without --force"));
+            }
+        } else if self.inputs.contains(&place) {
+            return Err(format!(
+                "not writing {}: its output {shown} is another input",
+                input.display()
+            ));
+        } else if self.outputs.contains(&place) {
+            return Err(format!(
+                "not writing {}: {shown} already holds the output of another input",
+                input.display()
+            ));
+        }
+        self.outputs.push(place);
+        Ok(())
+    }
+}
+
+fn optimize_one(input: &std::path::Path, cli: &Cli, taken: &mut Taken) -> Result<(), String> {
     let shown_in = input.display();
     let bytes = std::fs::read(input).map_err(|e| format!("cannot read {shown_in}: {e}"))?;
 
@@ -521,12 +583,10 @@ fn optimize_one(input: &std::path::Path, cli: &Cli) -> Result<(), String> {
     }
 
     let (output_path, defaulted) = resolve_output(input, cli)?;
-    if output_path == input && !cli.force {
-        return Err(format!("refusing to overwrite {shown_in} without --force"));
-    }
+    taken.claim(input, &output_path, cli.force)?;
     let shown_out = output_path.display();
     if defaulted {
-        eprintln!(
+        say!(
             "no --output given: writing to {shown_out} \
              (use -o to choose a path, --output-dir/--suffix for batches, \
              or --force to overwrite the input)"
@@ -545,7 +605,7 @@ fn optimize_one(input: &std::path::Path, cli: &Cli) -> Result<(), String> {
     // "wrote a byte-for-byte copy" note below it. `rewritten` is checked
     // anyway: the honesty of this warning is the whole feature.
     if report.rewritten && !report.signatures.is_empty() {
-        eprintln!("{}", signature_warning(&report.signatures));
+        say!("{}", signature_warning(&report.signatures));
     }
 
     write_atomically(&output_path, &optimized)
@@ -553,12 +613,15 @@ fn optimize_one(input: &std::path::Path, cli: &Cli) -> Result<(), String> {
 
     let (in_len, out_len) = (bytes.len(), optimized.len());
     let saved = 100.0 * (1.0 - out_len as f64 / in_len as f64);
-    eprintln!(
+    say!(
         "{shown_in}: {in_len} bytes -> {out_len} bytes \
          ({saved:.1}% saved) in {secs:.2}s -> {shown_out}"
     );
     if out_len == in_len {
-        eprintln!("note: no size reduction possible; wrote a byte-for-byte copy");
+        say!("note: no size reduction possible; wrote a byte-for-byte copy");
+        if cli.strip_metadata || cli.strip_private_data || cli.strip_accessibility {
+            say!("note: the copy still holds everything the --strip options would remove");
+        }
     }
     Ok(())
 }
@@ -579,12 +642,16 @@ fn run(cli: &Cli) -> Result<(), RunError> {
             .into());
     }
     let mut failed = 0usize;
+    let mut taken = Taken {
+        inputs: inputs.iter().map(|input| same_place(input)).collect(),
+        outputs: Vec::new(),
+    };
     for input in &inputs {
         // Batch semantics: one bad file must not lose the rest. The failure
         // count still turns the overall exit code nonzero.
-        if let Err(message) = optimize_one(input, cli) {
+        if let Err(message) = optimize_one(input, cli, &mut taken) {
             failed += 1;
-            eprintln!("error: {message}");
+            say!("error: {message}");
         }
     }
     if failed > 0 {
@@ -624,7 +691,7 @@ fn main() -> ExitCode {
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(RunError::Message(message)) => {
-            eprintln!("error: {message}");
+            say!("error: {message}");
             ExitCode::FAILURE
         }
         Err(RunError::Failed) => ExitCode::FAILURE,

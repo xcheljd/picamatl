@@ -50,6 +50,7 @@
 //! entries) are disqualified rather than guessed at.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use subsetter::GlyphRemapper;
@@ -265,13 +266,17 @@ pub(crate) fn plan_type1c_merges(doc: &Document, pdfa: bool) -> Vec<T1cMergePlan
         font_id: ObjectId,
         descriptor_id: ObjectId,
         font_file_id: ObjectId,
-        bytes: Vec<u8>,
+        bytes: Rc<Vec<u8>>,
         stored_len: usize,
         needs_empty_builtin: bool,
     }
     // Fragments grouped by base font name minus the subset tag; sorted maps
     // and sorted ids keep the plan order reproducible.
     let mut groups: BTreeMap<Vec<u8>, Vec<Candidate>> = BTreeMap::new();
+    /// Most decoded bytes all programs may hold together.
+    const MAX_MERGE_BYTES: usize = 256 << 20;
+    let mut programs: HashMap<ObjectId, Option<Rc<Vec<u8>>>> = HashMap::new();
+    let mut decoded = 0usize;
     let mut ids: Vec<ObjectId> = doc.objects.keys().copied().collect();
     ids.sort_unstable();
     for id in ids {
@@ -340,7 +345,16 @@ pub(crate) fn plan_type1c_merges(doc: &Document, pdfa: bool) -> Vec<T1cMergePlan
         ) {
             continue;
         }
-        let Some(bytes) = strict_stream_bytes(doc, font_file) else {
+        // Any number of font dictionaries may share one program.
+        let bytes = programs.entry(font_file_id).or_insert_with(|| {
+            let bytes = strict_stream_bytes(doc, font_file)?;
+            decoded = decoded.saturating_add(bytes.len());
+            Some(Rc::new(bytes))
+        });
+        if decoded > MAX_MERGE_BYTES {
+            return Vec::new();
+        }
+        let Some(bytes) = bytes.clone() else {
             continue;
         };
         if needs_empty_builtin && !cffmerge::has_empty_builtin_encoding(&bytes) {
@@ -451,6 +465,7 @@ pub(crate) fn strip_type1c_hints(doc: &mut Document, pdfa: bool) {
     let mut ids: Vec<ObjectId> = doc.objects.keys().copied().collect();
     ids.sort_unstable();
     let mut rewrites: Vec<(ObjectId, Vec<u8>)> = Vec::new();
+    let mut budget = cffhint::TRACE_BUDGET;
     for id in ids {
         let Ok(Object::Stream(stream)) = doc.get_object(id) else {
             continue;
@@ -466,7 +481,7 @@ pub(crate) fn strip_type1c_hints(doc: &mut Document, pdfa: bool) {
         };
         // The Private DICT hinting keys (`BlueValues` and friends) describe
         // nothing once the charstring hints are gone, so they go too.
-        let Some(stripped) = cffhint::strip_hints(&bytes, true) else {
+        let Some(stripped) = cffhint::strip_hints(&bytes, true, &mut budget) else {
             continue;
         };
         let Some(deflated) = deflate_level9(&stripped) else {
@@ -495,6 +510,7 @@ pub(crate) fn any_type1c_hint_work(doc: &Document, pdfa: bool) -> bool {
     if pdfa {
         return false;
     }
+    let mut budget = cffhint::TRACE_BUDGET;
     doc.objects.values().any(|obj| {
         let Object::Stream(stream) = obj else {
             return false;
@@ -503,7 +519,7 @@ pub(crate) fn any_type1c_hint_work(doc: &Document, pdfa: bool) -> bool {
             stream.dict.get(b"Subtype").map(|o| resolve(doc, o)),
             Ok(Object::Name(n)) if n == b"Type1C"
         ) && strict_stream_bytes(doc, stream)
-            .and_then(|b| cffhint::strip_hints(&b, true))
+            .and_then(|b| cffhint::strip_hints(&b, true, &mut budget))
             .is_some()
     })
 }
@@ -927,6 +943,11 @@ impl<'a> Walker<'a> {
     }
 
     fn walk_document(&mut self) {
+        // Hidden pages, which a script may show later.
+        if crate::has_page_templates(self.doc) {
+            self.abort();
+            return;
+        }
         self.collect_acroform();
         if self.aborted {
             return;
@@ -947,6 +968,7 @@ impl<'a> Walker<'a> {
             self.abort();
             return;
         };
+        self.collect_field_resources();
         let Ok(acroform) = catalog.get(b"AcroForm") else {
             return;
         };
@@ -972,6 +994,24 @@ impl<'a> Walker<'a> {
         for (_, val) in fonts.iter() {
             if let (Some(id), _) = resolve_ref(self.doc, val) {
                 self.ineligible.insert(id);
+            }
+        }
+    }
+
+    /// The same for a `/DR` on a field or widget, which the specification does
+    /// not have but some viewers read.
+    fn collect_field_resources(&mut self) {
+        for obj in self.doc.objects.values() {
+            let fonts = obj
+                .as_dict()
+                .and_then(|field| field.get(b"DR"))
+                .and_then(|dr| resolve(self.doc, dr).as_dict())
+                .and_then(|dr| dr.get(b"Font"))
+                .and_then(|fonts| resolve(self.doc, fonts).as_dict());
+            for (_, font) in fonts.into_iter().flat_map(Dictionary::iter) {
+                if let (Some(id), _) = resolve_ref(self.doc, font) {
+                    self.ineligible.insert(id);
+                }
             }
         }
     }
@@ -1600,7 +1640,10 @@ fn load_cid_map(doc: &Document, descendant: &Dictionary) -> Option<CidMap> {
                 stored_len: 0,
             }),
             Object::Stream(stream) => {
-                let table = strict_stream_bytes(doc, stream)?;
+                let mut table = strict_stream_bytes(doc, stream)?;
+                // Two bytes for each of the 65,536 CIDs; the rest is unused.
+                table.truncate(1 << 17);
+                table.shrink_to_fit();
                 Some(CidMap {
                     map: CidToGid::Table(table),
                     stored_len: stream.content.len(),
@@ -1813,11 +1856,26 @@ fn plan_cid_group(
     let font_bytes = strict_stream_bytes(doc, font_file)?;
     let glyph_count = num_glyphs(&font_bytes)?;
 
-    let mut maps: Vec<CidMap> = Vec::with_capacity(members.len());
+    let mut maps: Vec<Rc<CidMap>> = Vec::with_capacity(members.len());
+    let mut loaded: HashMap<ObjectId, Rc<CidMap>> = HashMap::new();
     let mut gids: BTreeSet<u16> = BTreeSet::new();
     for m in members {
         let descendant = doc.get_object(m.descendant_id).ok()?.as_dict().ok()?;
-        let cid_map = load_cid_map(doc, descendant)?;
+        // Members may share one map stream, however large.
+        let map_id = descendant
+            .get(b"CIDToGIDMap")
+            .ok()
+            .and_then(|map| resolve_ref(doc, map).0);
+        let cid_map = match map_id.and_then(|id| loaded.get(&id)) {
+            Some(map) => Rc::clone(map),
+            None => {
+                let map = Rc::new(load_cid_map(doc, descendant)?);
+                if let Some(id) = map_id {
+                    loaded.insert(id, Rc::clone(&map));
+                }
+                map
+            }
+        };
         for &cid in &m.cids {
             let gid = cid_map.lookup(cid);
             if gid != 0 && gid >= glyph_count {
