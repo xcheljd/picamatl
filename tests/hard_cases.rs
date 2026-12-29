@@ -374,11 +374,18 @@ fn run_within_limits(name: &str, pdf: &[u8], flags: &str) -> (u64, Vec<u8>) {
         .unwrap();
     let proc_status = format!("/proc/{}/status", child.id());
     let mut peak_kib = 0;
+    let mut running = false;
     let status = loop {
         let text = std::fs::read_to_string(&proc_status).unwrap_or_default();
-        if let Some(hwm) = text.lines().find_map(|l| l.strip_prefix("VmHWM:")) {
-            peak_kib = hwm.trim().trim_end_matches(" kB").parse().unwrap();
+        // While a program starts, the kernel may still report the memory of
+        // the one that started it, which is this test at first. So the first
+        // reading that names picamatl does not count, only those after it.
+        if running {
+            if let Some(hwm) = text.lines().find_map(|l| l.strip_prefix("VmHWM:")) {
+                peak_kib = hwm.trim().trim_end_matches(" kB").parse().unwrap();
+            }
         }
+        running |= text.starts_with("Name:\tpicamatl\n");
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
@@ -388,7 +395,7 @@ fn run_within_limits(name: &str, pdf: &[u8], flags: &str) -> (u64, Vec<u8>) {
             child.kill().unwrap();
             panic!("{name}: still running after 120 s");
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
     };
     assert!(status.success(), "{name}: {status:?}");
     let out = std::fs::read(&output).unwrap();
