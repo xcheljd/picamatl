@@ -2433,7 +2433,13 @@ fn redeflate_shrinks_weakly_compressed_streams_losslessly() {
 
     let mut doc = Document::load_mem(&pdf).unwrap();
     let pdfa = fonts::pdfa_blocked(&doc);
-    redeflate_flate_streams(&mut doc, DeflateBackend::Zlib, pdfa, &HashSet::new());
+    redeflate_flate_streams(
+        &mut doc,
+        DeflateBackend::Zlib,
+        pdfa,
+        &HashSet::new(),
+        Deadline::NONE,
+    );
     let mut out: Vec<u8> = Vec::new();
     doc.save_to(&mut out).unwrap();
 
@@ -2607,13 +2613,25 @@ fn zopfli_backend_is_smaller_lossless_and_idempotent() {
 
     let mut doc = Document::load_mem(&pdf).unwrap();
     let pdfa = fonts::pdfa_blocked(&doc);
-    redeflate_flate_streams(&mut doc, DeflateBackend::Zlib, pdfa, &HashSet::new());
+    redeflate_flate_streams(
+        &mut doc,
+        DeflateBackend::Zlib,
+        pdfa,
+        &HashSet::new(),
+        Deadline::NONE,
+    );
     let mut zlib_out: Vec<u8> = Vec::new();
     doc.save_to(&mut zlib_out).unwrap();
 
     let mut doc = Document::load_mem(&pdf).unwrap();
     let pdfa = fonts::pdfa_blocked(&doc);
-    redeflate_flate_streams(&mut doc, DeflateBackend::Zopfli, pdfa, &HashSet::new());
+    redeflate_flate_streams(
+        &mut doc,
+        DeflateBackend::Zopfli,
+        pdfa,
+        &HashSet::new(),
+        Deadline::NONE,
+    );
     let mut zopfli_out: Vec<u8> = Vec::new();
     doc.save_to(&mut zopfli_out).unwrap();
 
@@ -2640,7 +2658,13 @@ fn zopfli_backend_is_smaller_lossless_and_idempotent() {
     doc.save_to(&mut reloaded).unwrap();
     let mut doc = Document::load_mem(&zopfli_out).unwrap();
     let pdfa = fonts::pdfa_blocked(&doc);
-    redeflate_flate_streams(&mut doc, DeflateBackend::Zopfli, pdfa, &HashSet::new());
+    redeflate_flate_streams(
+        &mut doc,
+        DeflateBackend::Zopfli,
+        pdfa,
+        &HashSet::new(),
+        Deadline::NONE,
+    );
     let mut twice: Vec<u8> = Vec::new();
     doc.save_to(&mut twice).unwrap();
     assert_eq!(reloaded, twice, "a second zopfli pass must change nothing");
@@ -2678,7 +2702,13 @@ fn redeflate_declines_pdfa_documents() {
 
     let mut reloaded = Document::load_mem(&marked).unwrap();
     let pdfa = fonts::pdfa_blocked(&reloaded);
-    redeflate_flate_streams(&mut reloaded, DeflateBackend::Zlib, pdfa, &HashSet::new());
+    redeflate_flate_streams(
+        &mut reloaded,
+        DeflateBackend::Zlib,
+        pdfa,
+        &HashSet::new(),
+        Deadline::NONE,
+    );
     assert_eq!(
         image_stream_len_of(&reloaded),
         before,
@@ -2708,7 +2738,13 @@ fn redeflate_runs_on_signed_documents_and_keeps_the_signature_object() {
 
     let mut reloaded = Document::load_mem(&marked).unwrap();
     let pdfa = fonts::pdfa_blocked(&reloaded);
-    redeflate_flate_streams(&mut reloaded, DeflateBackend::Zlib, pdfa, &HashSet::new());
+    redeflate_flate_streams(
+        &mut reloaded,
+        DeflateBackend::Zlib,
+        pdfa,
+        &HashSet::new(),
+        Deadline::NONE,
+    );
     assert!(
         image_stream_len_of(&reloaded) < before,
         "signed: the weakly-deflated stream must still be re-deflated"
@@ -6657,7 +6693,7 @@ fn refilter_alone_does_not_rewrite_an_otherwise_unchanged_file() {
     let pdf = wrap_images_pdf(&mut doc, &[(id, px as i64)]);
     let job_doc = Document::load_mem(&pdf).unwrap();
     assert!(
-        !plan_refilters(&job_doc, DeflateBackend::Zlib, false).is_empty(),
+        !plan_refilters(&job_doc, DeflateBackend::Zlib, false, Deadline::NONE).is_empty(),
         "premise: the pass would have a win"
     );
     assert_eq!(optimize(&pdf), pdf);

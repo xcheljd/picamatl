@@ -110,6 +110,11 @@ struct Cli {
     #[arg(long)]
     json: bool,
 
+    /// Give up on a file after about this many seconds and copy it unchanged;
+    /// one image or step that has begun is still finished
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
+    time_limit: Option<std::time::Duration>,
+
     /// Target resolution (DPI) for over-resolution images; <= 0 disables
     /// downsampling
     #[arg(long, value_name = "DPI",
@@ -293,9 +298,18 @@ fn resolve(yes: bool, no: bool, library_default: bool) -> bool {
     }
 }
 
+fn parse_seconds(text: &str) -> Result<std::time::Duration, String> {
+    let seconds: f64 = text.parse().map_err(|_| "not a number".to_string())?;
+    if seconds <= 0.0 {
+        return Err("must be more than 0".to_string());
+    }
+    std::time::Duration::try_from_secs_f64(seconds).map_err(|e| e.to_string())
+}
+
 fn options_from(cli: &Cli) -> OptimizeOptions {
     let d = OptimizeOptions::default();
-    d.with_target_dpi(cli.target_dpi)
+    d.with_time_limit(cli.time_limit)
+        .with_target_dpi(cli.target_dpi)
         .with_jpeg_quality(cli.jpeg_quality)
         .with_dpi_margin(cli.dpi_margin)
         .with_figure_dpi(cli.figure_dpi)

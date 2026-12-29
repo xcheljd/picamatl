@@ -30,6 +30,7 @@ use rayon::prelude::*;
 
 use crate::deflate::inflate_capped;
 use crate::jbig2;
+use crate::limits::Deadline;
 use crate::{classify_filter, resolve, FilterClass};
 
 /// Pixel-count ceiling for the bitonal pass: 2^28 ≈ 268M pixels (32 MiB of
@@ -86,6 +87,7 @@ const BITONAL_PLAN_BUDGET: usize = 1 << 30;
 pub(crate) fn plan_bitonal_recompressions(
     doc: &Document,
     targets: BitonalTargets,
+    deadline: Deadline,
 ) -> Vec<BitonalReplacement> {
     if !targets.g4 && !targets.jbig2 {
         return Vec::new();
@@ -107,6 +109,7 @@ pub(crate) fn plan_bitonal_recompressions(
         .flat_map(|batch| {
             batch
                 .par_iter()
+                .filter(|_| !deadline.passed())
                 .filter_map(|&(id, _)| plan_one(doc, id, targets))
                 .collect::<Vec<_>>()
         })

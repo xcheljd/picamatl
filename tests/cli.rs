@@ -886,3 +886,18 @@ fn json_stays_one_valid_line_for_odd_names_and_reports_a_full_stdout() {
     assert_eq!(cmd.output().unwrap().status.code(), Some(1));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn time_limit_copies_the_file_and_rejects_nonsense() {
+    let dir = folder("time", &["a.pdf"]);
+    let input = dir.join("a.pdf");
+    let (err, out) = run_on(&input, &dir.join("out.pdf"), &["--time-limit", "0.000001"]);
+    assert!(err.contains("the time limit ran out"), "{err}");
+    assert!(out == std::fs::read(&input).unwrap());
+    for value in ["0", "-1", "nan", "inf", "soon"] {
+        let limit = format!("--time-limit={value}");
+        let run = picamatl().arg(&input).arg(limit).output().unwrap();
+        assert_eq!(run.status.code(), Some(2), "{value}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

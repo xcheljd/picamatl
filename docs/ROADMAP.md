@@ -30,6 +30,7 @@ Feature roadmap. Last revised: 2026-12-27.
   still performs no I/O — the binary owns the warning text.
 - `--json`: one machine-readable line per file, with the reason a file was left
   alone (`UnchangedReason` in the library).
+- `--time-limit`: give up on a file after a set time.
 - v0.4.5 — encrypted PDFs stay encrypted, PDF/A-1 files stay valid, lossless
   JBIG2 for CCITT scans on by default, legacy-filter and palette-image support,
   and the first audit's fixes.
@@ -67,4 +68,5 @@ Feature roadmap. Last revised: 2026-12-27.
   different one.
 - An encrypted file that already opens blank on Apple devices, and that
   picamatl cannot shrink, comes back as it was.
-- Nothing limits the total time for a file with very many large images.
+- Without `--time-limit`, nothing limits the total time for a file with very
+  many large images.

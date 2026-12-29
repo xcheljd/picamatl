@@ -397,7 +397,7 @@ picamatl ~/scans --output-dir ~/small --json 2>/dev/null
 | Field | Value |
 |---|---|
 | `status` | `optimized`, `unchanged` (the output is an exact copy) or `error` (nothing was written) |
-| `reason` | why the file is unchanged: `nothing-to-gain`, `unreadable`, `encrypted`, `damaged`, `over-limits` or `internal-error`; else `null` |
+| `reason` | why the file is unchanged: `nothing-to-gain`, `unreadable`, `encrypted`, `damaged`, `over-limits`, `timed-out` or `internal-error`; else `null` |
 | `broken_signatures` | signatures the rewrite invalidated, as `{"kind":"signature field","object":[7,0]}`; always empty with `--on-signature silence` |
 | `error` | the message, only with `status` `error` |
 

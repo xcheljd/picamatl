@@ -1435,3 +1435,48 @@ fn the_reason_for_an_unchanged_file_is_named() {
     let costly = raw_pdf(&[CATALOG, ONE_PAGE, page.as_bytes(), &content]);
     assert_eq!(reason(&costly), Some(UnchangedReason::OverLimits));
 }
+
+/// The limit is read before each image, so many images cannot add up.
+#[test]
+fn a_time_limit_returns_the_input_soon() {
+    use picamatl::{optimize_with_report, UnchangedReason};
+    let mut doc = Document::with_version("1.5");
+    let mut images = Dictionary::new();
+    let mut content = Vec::new();
+    for n in 0..24u32 {
+        // Different samples each time, or they would be merged into one.
+        let samples = (0..1500 * 1500u32).map(|i| (i.wrapping_mul(i ^ n) >> 11) as u8);
+        let mut image = Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 1500, "Height" => 1500,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            samples.collect(),
+        );
+        image.compress().unwrap();
+        images.set(format!("I{n}"), doc.add_object(image));
+        content.extend(format!("q 99 0 0 99 0 0 cm /I{n} Do Q\n").bytes());
+    }
+    let content = doc.add_object(Stream::new(Dictionary::new(), content));
+    let resources = dictionary! { "XObject" => images };
+    let pdf = one_page(
+        &mut doc,
+        dictionary! { "Contents" => content, "Resources" => resources },
+    );
+
+    let run = |limit| {
+        let options = OptimizeOptions::default().with_time_limit(limit);
+        let started = Instant::now();
+        let (out, report) = optimize_with_report(&pdf, options);
+        (out, report.unchanged, started.elapsed())
+    };
+    let (whole, reason, unlimited) = run(None);
+    assert_eq!(reason, None);
+    let (out, reason, limited) = run(Some(unlimited / 10));
+    assert_eq!(reason, Some(UnchangedReason::TimedOut));
+    assert!(out == pdf);
+    assert!(limited < unlimited, "{limited:?} of {unlimited:?}");
+    // Time to spare changes nothing, nor does a limit beyond what fits.
+    assert!(run(Some(Duration::from_secs(3600))).0 == whole);
+    assert!(run(Some(Duration::MAX)).0 == whole);
+}

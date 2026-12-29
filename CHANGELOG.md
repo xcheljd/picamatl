@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`--json`** prints one JSON object per input to stdout: sizes, time, broken
   signatures, and why a file was left alone.
+- **`--time-limit SECONDS`** and `OptimizeOptions::with_time_limit`: give up on
+  a file after about that long and return it unchanged. Off by default.
 - `OptimizeReport::unchanged` gives that reason in the library, as the new
   `UnchangedReason`. The note the CLI prints for an unchanged file now names
   it too, instead of always saying that no reduction is possible.

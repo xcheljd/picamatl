@@ -29,6 +29,7 @@
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use crate::deflate::{deflate_backend, inflate_capped};
+use crate::limits::Deadline;
 use crate::lzw::lzw_decode;
 use crate::DeflateBackend;
 
@@ -77,12 +78,16 @@ pub(crate) fn plan(
     images: bool,
     pdfa: bool,
     limit: usize,
+    deadline: Deadline,
 ) -> Vec<Transcode> {
     if pdfa {
         return Vec::new();
     }
     let mut plans = Vec::new();
     for (&id, obj) in doc.objects.iter() {
+        if deadline.passed() {
+            break;
+        }
         let Object::Stream(s) = obj else { continue };
         let is_image = matches!(s.dict.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Image");
         if is_image != images {

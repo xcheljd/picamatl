@@ -251,6 +251,8 @@ use image::{DynamicImage, ImageFormat};
 use lopdf::{dictionary, Document, Object, ObjectId};
 use rayon::prelude::*;
 
+use limits::Deadline;
+
 use classify::{image_is_figure_like, looks_like_line_art, mask_carries_flat_ink};
 use cmyk::{jpeg_component_count, jpeg_frame_info, plan_dct_cmyk};
 use deflate::{
@@ -601,6 +603,19 @@ pub struct OptimizeOptions {
     /// returned a rewritten document. [`SignatureHandling::Silence`] skips
     /// detection entirely.
     pub on_signature: SignatureHandling,
+
+    /// Give up after this long and return the input, with
+    /// [`UnchangedReason::TimedOut`]. Default: `None`, no limit.
+    ///
+    /// The clock is read between passes and before each image or stream, and
+    /// a step that has begun is finished. The call therefore returns later
+    /// than this by as long as one step takes: usually milliseconds, seconds
+    /// for a very large image or document. For a hard limit, run picamatl in
+    /// a process of its own.
+    ///
+    /// Whether a file near the limit is optimized depends on how busy the
+    /// machine is. What it is optimized to does not.
+    pub time_limit: Option<std::time::Duration>,
 }
 
 /// Which deflate implementation the final re-deflate and xref-stream passes
@@ -686,6 +701,8 @@ pub enum UnchangedReason {
     Damaged,
     /// Optimizing the file would take too much memory or time.
     OverLimits,
+    /// [`OptimizeOptions::time_limit`] ran out.
+    TimedOut,
     /// A bug: picamatl or a library it uses failed. Worth reporting.
     InternalError,
 }
@@ -701,6 +718,7 @@ impl UnchangedReason {
             UnchangedReason::Encrypted => "encrypted",
             UnchangedReason::Damaged => "damaged",
             UnchangedReason::OverLimits => "over-limits",
+            UnchangedReason::TimedOut => "timed-out",
             UnchangedReason::InternalError => "internal-error",
         }
     }
@@ -718,6 +736,7 @@ impl std::fmt::Display for UnchangedReason {
                 "the file is damaged or ambiguous, and a rewrite could lose something"
             }
             UnchangedReason::OverLimits => "the file would take too much memory or time",
+            UnchangedReason::TimedOut => "the time limit ran out",
             UnchangedReason::InternalError => "an internal error occurred",
         })
     }
@@ -756,6 +775,7 @@ impl Default for OptimizeOptions {
             flatten_forms: false,
             deflate_backend: DeflateBackend::Zlib,
             on_signature: SignatureHandling::Warn,
+            time_limit: None,
         }
     }
 }
@@ -914,6 +934,14 @@ impl OptimizeOptions {
     #[must_use]
     pub fn with_on_signature(mut self, on_signature: SignatureHandling) -> Self {
         self.on_signature = on_signature;
+        self
+    }
+
+    /// Give up and return the input after about this long (`None` = no
+    /// limit). See [`OptimizeOptions::time_limit`].
+    #[must_use]
+    pub fn with_time_limit(mut self, limit: Option<std::time::Duration>) -> Self {
+        self.time_limit = limit;
         self
     }
 }
@@ -4517,11 +4545,13 @@ fn try_optimize(
 ) -> Result<(Vec<u8>, Vec<SignatureInfo>), UnchangedReason> {
     #[cfg(test)]
     tests::panic_if_armed();
+    let deadline = Deadline::after(options.time_limit);
     let Some(load_limit) = limits::load_limit(input) else {
         // Parsing them could exhaust memory, which nothing below could turn
         // into a pass-through.
         return Err(UnchangedReason::OverLimits);
     };
+    deadline.check()?;
     let mut doc = Document::load_mem_with_options(
         input,
         lopdf::LoadOptions::with_max_decompressed_size(load_limit),
@@ -4641,10 +4671,12 @@ fn try_optimize(
             images,
             pdfa,
             MAX_REDEFLATE_BYTES,
+            deadline,
         )
     };
     let legacy_images = legacy_plan(true);
     let legacy_streams = legacy_plan(false);
+    deadline.check()?;
     let transcoded = !legacy_images.is_empty() || !legacy_streams.is_empty();
     legacy::apply(&mut doc, legacy_streams);
 
@@ -4666,6 +4698,7 @@ fn try_optimize(
     // streams — the dominant duplication on text-heavy LaTeX exports. Neither
     // pass can undo the other's merges, so both run and both count as work.
     let merged_decoded = dedup_decoded_streams(&mut doc);
+    deadline.check()?;
 
     // Opt-in form flattening, BEFORE every other planner: the appearance
     // streams it moves into page content must then be minified, re-deflated
@@ -4689,6 +4722,7 @@ fn try_optimize(
     // smaller content re-emit deserves the rewrite (guarded so that pure
     // re-serialization does NOT count; see `replan_content`).
     let minified = minify_content_streams(&mut doc, options.deflate_backend, pdfa);
+    deadline.check()?;
 
     // Plan every image in parallel: each is an independent decode -> resize ->
     // re-encode against an immutable &Document, so there is no shared mutable
@@ -4704,10 +4738,12 @@ fn try_optimize(
     }) {
         let done: Vec<Replacement> = batch
             .into_par_iter()
+            .filter(|_| !deadline.passed())
             .filter_map(|(id, rendered)| plan_replacement(&doc, id, rendered, options))
             .collect();
         replacements.extend(done);
     }
+    deadline.check()?;
 
     // Plan font subsets on the still-immutable document (read-only; empty
     // when the option is off or anything at all disqualified the document —
@@ -4741,13 +4777,16 @@ fn try_optimize(
     // PDF/A-2 both allow, and veraPDF raises no new rule on the PDF/A scans
     // it rewrites (docs/hunts/pdfa-jbig2-notes.md). The G4 opt-in was never
     // PDF/A-gated.
+    deadline.check()?;
     let bitonal_plans = bitonal::plan_bitonal_recompressions(
         &doc,
         bitonal::BitonalTargets {
             g4: options.recompress_bitonal_images,
             jbig2: options.jbig2_bitonal_images,
         },
+        deadline,
     );
+    deadline.check()?;
 
     // Plan JPX (JPEG2000) → JPEG conversions; empty unless --allow-lossy
     // consented to encoding-class changes. Read-only planning, applied below.
@@ -4808,7 +4847,8 @@ fn try_optimize(
     // unoptimized Huffman tables is a real win, not a serialization detail,
     // and must not be declined.
     let jpeg_huffman_done = nothing_else_qualified;
-    let jpeg_huffman_work = jpeg_huffman_done && reoptimize_jpeg_streams(&mut doc, pdfa);
+    let jpeg_huffman_work = jpeg_huffman_done && reoptimize_jpeg_streams(&mut doc, pdfa, deadline);
+    deadline.check()?;
 
     if nothing_else_qualified
         && !jpeg_huffman_work
@@ -5066,7 +5106,7 @@ fn try_optimize(
     // which it only does for a document where nothing else qualified, so no
     // image decision came after it there either.
     if !jpeg_huffman_done {
-        reoptimize_jpeg_streams(&mut doc, pdfa);
+        reoptimize_jpeg_streams(&mut doc, pdfa, deadline);
     }
 
     // Last planning-free pass: re-deflate every already-Flate stream with the
@@ -5085,14 +5125,22 @@ fn try_optimize(
     // again when anything changed — otherwise the next run would merge them.
     // Not counted as work, like the re-deflate itself: a file nothing else
     // touches keeps the "declined everything => your exact bytes" contract.
-    let refiltered = refilter_flate_images(&mut doc, options.deflate_backend, pdfa);
+    let refiltered = refilter_flate_images(&mut doc, options.deflate_backend, pdfa, deadline);
+    deadline.check()?;
     if !refiltered.is_empty() {
         if !dedup_to_fixpoint(&mut doc) {
             return Err(UnchangedReason::OverLimits);
         }
         doc.prune_objects();
     }
-    redeflate_flate_streams(&mut doc, options.deflate_backend, pdfa, &refiltered);
+    redeflate_flate_streams(
+        &mut doc,
+        options.deflate_backend,
+        pdfa,
+        &refiltered,
+        deadline,
+    );
+    deadline.check()?;
 
     // Renumber to a contiguous id space so the saved trailer /Size matches the
     // highest object number. Without this, lopdf 0.41's classic save emits a
@@ -5108,6 +5156,7 @@ fn try_optimize(
     // Re-encryption loads the finished file twice; the working document is
     // done and must not sit in memory beside those copies.
     drop(doc);
+    deadline.check()?;
     match encryption {
         None => Ok((out, signatures)),
         // The proof failed somewhere: the input comes back unchanged rather
@@ -5239,7 +5288,7 @@ fn budget_batches<T>(mut items: Vec<T>, budget: usize, cost: impl Fn(&T) -> usiz
 /// simply decline (nothing is smaller). The headroom is in the JPEGs the image
 /// path passes through untouched: CMYK/Separation payloads, and any image
 /// whose effective DPI is already at target.
-fn reoptimize_jpeg_streams(doc: &mut Document, pdfa: bool) -> bool {
+fn reoptimize_jpeg_streams(doc: &mut Document, pdfa: bool, deadline: Deadline) -> bool {
     if pdfa {
         return false;
     }
@@ -5266,6 +5315,7 @@ fn reoptimize_jpeg_streams(doc: &mut Document, pdfa: bool) -> bool {
     }) {
         let done: Vec<(ObjectId, Vec<u8>)> = batch
             .into_par_iter()
+            .filter(|_| !deadline.passed())
             .filter_map(|(id, data)| jpeghuff::optimize(data).map(|out| (id, out)))
             .collect();
         shrunk.extend(done);
@@ -5316,6 +5366,7 @@ fn redeflate_flate_streams(
     backend: DeflateBackend,
     pdfa: bool,
     skip: &HashSet<ObjectId>,
+    deadline: Deadline,
 ) {
     // Under a PDF/A claim only page content streams are re-deflated: their
     // decoded bytes stay identical, `/Filter` and `/DecodeParms` stay as
@@ -5356,6 +5407,7 @@ fn redeflate_flate_streams(
 
     let shrunk: Vec<(ObjectId, Vec<u8>)> = candidates
         .into_par_iter()
+        .filter(|_| !deadline.passed())
         .filter_map(|(id, content)| replan_deflate(&content, backend).map(|out| (id, out)))
         .collect();
 
@@ -5460,8 +5512,9 @@ fn refilter_flate_images(
     doc: &mut Document,
     backend: DeflateBackend,
     pdfa: bool,
+    deadline: Deadline,
 ) -> HashSet<ObjectId> {
-    let planned = plan_refilters(doc, backend, pdfa);
+    let planned = plan_refilters(doc, backend, pdfa, deadline);
     let mut written = HashSet::new();
     for r in planned {
         if let Ok(Object::Stream(stream)) = doc.get_object_mut(r.id) {
@@ -5485,7 +5538,12 @@ fn refilter_flate_images(
 
 /// The read-only planning half of [`refilter_flate_images`]: every planned
 /// re-encode, computed in memory-budgeted parallel batches.
-fn plan_refilters(doc: &Document, backend: DeflateBackend, pdfa: bool) -> Vec<Refilter> {
+fn plan_refilters(
+    doc: &Document,
+    backend: DeflateBackend,
+    pdfa: bool,
+    deadline: Deadline,
+) -> Vec<Refilter> {
     if pdfa {
         return Vec::new();
     }
@@ -5525,6 +5583,7 @@ fn plan_refilters(doc: &Document, backend: DeflateBackend, pdfa: bool) -> Vec<Re
     }) {
         let done: Vec<Refilter> = batch
             .into_par_iter()
+            .filter(|_| !deadline.passed())
             .filter_map(|j| plan_refilter(&j, backend))
             .collect();
         planned.extend(done);

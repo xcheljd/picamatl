@@ -13,8 +13,12 @@
 //!
 //! Exceeding a budget always means "leave this alone", never an error.
 
+use std::time::{Duration, Instant};
+
 use lopdf::content::{Content, ContentOperations, Operation};
 use lopdf::{Document, LoadOptions, Object, ObjectId};
+
+use crate::UnchangedReason;
 
 /// Most tokens one content stream may hold and still be parsed.
 pub(crate) const MAX_CONTENT_TOKENS: usize = 4_000_000;
@@ -64,6 +68,34 @@ pub(crate) fn token_count(bytes: &[u8], limit: usize) -> usize {
         }
     }
     count
+}
+
+/// When to give up on a document, for [`crate::OptimizeOptions::time_limit`].
+///
+/// Passes skip the work that is left once it has passed, so whoever ran them
+/// must [`check`](Deadline::check) before using what they produced.
+#[derive(Clone, Copy)]
+pub(crate) struct Deadline(Option<Instant>);
+
+impl Deadline {
+    #[cfg(test)]
+    pub(crate) const NONE: Deadline = Deadline(None);
+
+    /// A limit too long to represent is none.
+    pub(crate) fn after(limit: Option<Duration>) -> Self {
+        Deadline(limit.and_then(|limit| Instant::now().checked_add(limit)))
+    }
+
+    pub(crate) fn passed(self) -> bool {
+        self.0.is_some_and(|at| Instant::now() >= at)
+    }
+
+    pub(crate) fn check(self) -> Result<(), UnchangedReason> {
+        if self.passed() {
+            return Err(UnchangedReason::TimedOut);
+        }
+        Ok(())
+    }
 }
 
 /// Largest decoded object or cross-reference stream lopdf may load.

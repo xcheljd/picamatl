@@ -39,6 +39,7 @@ input back and `report.rewritten` is false. `report.unchanged` then says why:
 | `Encrypted` | `encrypted` | needs a password, or its encryption cannot be kept exactly |
 | `Damaged` | `damaged` | parts are missing or ambiguous; a rewrite could lose something |
 | `OverLimits` | `over-limits` | would take too much memory or time |
+| `TimedOut` | `timed-out` | your `time_limit` ran out |
 | `InternalError` | `internal-error` | a bug in picamatl or a library it uses; please report it |
 
 - The reason is the first obstacle met. New ones may be added, so handle
@@ -158,11 +159,25 @@ Six requests for the specification with two slots peaked at 1.3 GB.
 
 ## Time limits
 
-There is no timeout option and a running call cannot be cancelled. Dropping
-the future above stops you waiting, not the work. Typical files take from
+By default nothing limits the time a call takes. Typical files take from
 milliseconds to a few seconds; a file with a hundred very large images took
-15. Nothing limits the total. For a hard limit, use a separate process and
-kill it.
+15. `with_time_limit` gives up and returns the input:
+
+```rust
+use picamatl::{optimize_with_report, OptimizeOptions};
+use std::time::Duration;
+
+let options = OptimizeOptions::default().with_time_limit(Some(Duration::from_secs(20)));
+let pdf: &[u8] = include_bytes!("../fixtures/sample.pdf");
+let (out, report) = optimize_with_report(pdf, options);
+```
+
+picamatl looks at the clock between steps and before each image, and finishes
+a step it has begun. So a call can run over the limit by the length of one
+step: usually milliseconds, seconds for a very large image or document. A
+running call cannot be cancelled from outside; dropping the future above stops
+you waiting, not the work. For a hard limit, use a separate process and kill
+it.
 
 ## A separate process
 
