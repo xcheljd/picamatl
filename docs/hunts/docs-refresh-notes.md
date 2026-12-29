@@ -204,3 +204,20 @@ count costs about 0.7 s on adobe-spec.
 Every size lane again, Ghostscript 10.08.1. The README tables are unchanged.
 Default output of the 32 local files is byte-identical to 0.4.10. Timings and
 page renders of the README were not repeated.
+
+## Refresh of 2026-12-29, sharp charts by default (`a25531e`)
+
+Every size lane again, Ghostscript 10.08.1. The defaults now hold
+`--figure-dpi 195`, which changes two files of these corpora: the NASA report
+(4,297,941 to 5,258,758 at defaults) and nist-sp800-63b (858,015 to 866,337).
+The NASA report with `--figure-dpi` 150, 165 and 180: 4,616,163, 4,826,973 and
+5,049,537; the lettering on page 23 is still soft at 150 and 165.
+
+NASA mean difference from the original over 58 pages (pdftoppm, 200 DPI, RGB,
+levels of 255): 0.94 with `--figure-dpi 0`, 0.79 at defaults, 1.05 for
+Ghostscript `/ebook`. Median of three runs, on a busy desktop: 1.69 s.
+
+Presets over the 32 local files (176,457,911 bytes): `email` 50.7%, defaults
+54.7%, `print` 65.2%, `full-quality` 70.3%. Over 1,134 pdf.js files
+(156,489,670 bytes): 57.6%, 67.2%, 70.7% and 71.8%. NASA: 3,224,964,
+5,258,758, 11,054,725 and 15,587,907 bytes.

@@ -7,8 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`--preset email`, `print` and `full-quality`**, and
+  `OptimizeOptions::preset` in the library: a set of options for one purpose.
+  Options given explicitly win over the preset.
+
+### Fixed
+
+- **`--allow-lossy` could change the picture of some JPEG 2000 images**: those
+  whose colour channels differ in size, or that do not start at the origin of
+  their grid. They are now left alone, as are images that say they hold their
+  own transparency.
+- A chart kept at `--figure-dpi` could be taken down to `--target-dpi` when the
+  output was optimized again.
+
 ### Changed
 
+- **Charts and diagrams stay sharper by default.** `--figure-dpi` is now 195
+  instead of off, because small lettering was hard to read at 130 DPI. Files
+  with such images get larger: 5.26 MB instead of 4.30 MB for a report full of
+  charts, half a percent more over 32 real files. `--figure-dpi 0` restores the
+  old behaviour.
 - The documentation now says that rewriting removes the fast web view layout
   (linearization). The behaviour has not changed.
 

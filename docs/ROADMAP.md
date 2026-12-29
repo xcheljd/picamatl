@@ -28,6 +28,7 @@ Feature roadmap. Last revised: 2026-12-27.
   new public `optimize_with_report` returning `(Vec<u8>, OptimizeReport)`
   alongside `OptimizeReport` / `SignatureInfo` / `SignatureKind`. The library
   still performs no I/O — the binary owns the warning text.
+- `--preset email`, `print` and `full-quality`; charts stay sharp by default.
 - `--json`: one machine-readable line per file, with the reason a file was left
   alone (`UnchangedReason` in the library).
 - `--time-limit`: give up on a file after a set time.
@@ -50,8 +51,7 @@ Feature roadmap. Last revised: 2026-12-27.
 
 1. **macOS and Windows tests**: run the test suite there, not only the
    release builds.
-2. **Presets**: `--preset web/print/archive` mapping to curated flag sets.
-3. **Corpus growth**: broader third-party document classes in the benchmark
+2. **Corpus growth**: broader third-party document classes in the benchmark
    corpus.
 
 ## Considering
@@ -69,5 +69,8 @@ Feature roadmap. Last revised: 2026-12-27.
   different one.
 - An encrypted file that already opens blank on Apple devices, and that
   picamatl cannot shrink, comes back as it was.
+- With `--allow-lossy`, three public test files shrink further on a second run:
+  JPEG 2000 images are converted but not downsampled, and a downsampled scan
+  may be converted only then.
 - Without `--time-limit`, nothing limits the total time for a file with very
   many large images.

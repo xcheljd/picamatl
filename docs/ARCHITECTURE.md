@@ -330,7 +330,7 @@ of `lib.rs` are in `tests.rs`.
 | `src/ccitt.rs` | ~0.6K | Strict CCITT G4 (T.6) decoder with `/EncodedByteAlign` support: own 2D line coding and bit positioning over the `fax` code tables (plus a fuzzing/test-only byte-aligned encoder) |
 | `src/placements.rs` | ~0.5K | How large every image is drawn, or that it cannot be known |
 | `src/intake.rs` | ~0.5K | Doubts about a document that did load |
-| `src/jpx.rs` | ~0.3K | Prices a JPEG 2000 payload before the decoder allocates by its headers |
+| `src/jpx.rs` | ~0.3K | Prices a JPEG 2000 payload before the decoder allocates by its headers, and declines the shapes it decodes wrong |
 | `src/limits.rs` | ~0.4K | Budgets a byte cap does not cover: tokens before parsing, bytes per walk, JPEG scans and coefficients |
 | `src/lzw.rs` | ~0.4K | Strict, capped `/LZWDecode` decoder (EarlyChange 0/1) |
 | `src/deflate.rs` | ~0.2K | Deflate/inflate backends, the capped inflate, PNG row-filter codec |
@@ -357,7 +357,9 @@ they are one pipeline, and the pass ordering above is the reason.
 - **`--figure-dpi`** (2026-08-26): heuristic text/chart-aware DPI. Classifier:
   `background ∈ [0.25, 0.75) && edges ≥ 0.10` on full-resolution decoded
   pixels (three decode routes: RGB JPEG / CMYK JPEG / Flate). Promotes figure-
-  like images to a higher target so zooming stays legible. Known v1 boundary:
+  like images to a higher target so zooming stays legible. On by default (195)
+  since 0.4.12. An image already at exactly that size counts as a figure,
+  because resampling softens the edges the classifier looks for. Known v1 boundary:
   busy-background charts (bg < 0.25) are not promoted — that band would need
   OCR, deliberately deferred.
 - **CMYK/YCCK**: four-component JPEGs take a dedicated path — decode to raw
@@ -375,7 +377,8 @@ they are one pipeline, and the pass ordering above is the reason.
 | Level | Flag | What it allows |
 |---|---|---|
 | Defaults (visually faithful) | — | dedup, re-deflate, Huffman re-table, subset fonts, ObjStm packing, JPEG/Flate downsample-at-target (encoding class preserved), CCITT → lossless JBIG2 (samples preserved; opt out with `--no-jbig2-bitonal-images` for readers without JBIG2) |
-| Quality knob | `--figure-dpi` | higher target for figure-like images (never lossier) |
+| Quality knob | `--figure-dpi` | higher target for figure-like images (never lossier); 195 by default |
+| Presets | `--preset` | `email` accepts the lossy level and strips private data; `print` and `full-quality` stay within the defaults plus lossless opt-ins (`OptimizeOptions::preset`) |
 | Lossy | `--allow-lossy` | Flate photos → JPEG (line-art auto-declined), JPX → DCT, CMYK requant |
 | Strips | `--strip-*` | accessibility, metadata (breaks PDF/A+UA), private data, hinting |
 | Form flatten | `--flatten-forms` | burn widget appearances, drop form layer (declines unless value provably preserved) |
@@ -433,8 +436,8 @@ are not targets.
   against the original.
 - NASA TM-20210010291: input re-downloadable from
   [ntrs.nasa.gov](https://ntrs.nasa.gov/citations/20210010291). At
-  `09b11ed` (2026-12-29): defaults → 4,297,941 B (25.6% of input, 74.4%
-  saved); `--figure-dpi 195` → 5,258,758 B (31.3%); `--target-dpi 0` →
+  `a25531e` (2026-12-29): defaults → 5,258,758 B (31.3% of input, 68.7%
+  saved); `--figure-dpi 0` → 4,297,941 B (25.6%); `--target-dpi 0` →
   15,587,907 B (92.8%, no image resampled). The commands and every other
   number are in `docs/hunts/docs-refresh-notes.md`.
 

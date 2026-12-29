@@ -5,8 +5,8 @@
 [![CI](https://github.com/xcheljd/picamatl/actions/workflows/rust.yml/badge.svg)](https://github.com/xcheljd/picamatl/actions/workflows/rust.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-**Shrink a real 58-page technical report by 74.4% with the accessibility
-tags intact — without uploading it anywhere.** Picamatl is a Rust
+**Shrink a real 58-page technical report by 68.7% with the accessibility
+tags intact and its charts readable — without uploading it anywhere.** Picamatl is a Rust
 optimizer that downsamples over-resolution images to their effective
 on-page DPI — visually faithful by default, never larger than the input, and
 built for untrusted files. No AGPL, no Ghostscript, no network.
@@ -62,7 +62,7 @@ Both lines below go to stderr; stdout stays empty unless you ask for
 
 ```text
 no --output given: writing to report.optimized.pdf (use -o to choose a path, --output-dir/--suffix for batches, or --force to overwrite the input)
-report.pdf: 16804107 bytes -> 4297941 bytes (74.4% saved) in 1.43s -> report.optimized.pdf
+report.pdf: 16804107 bytes -> 5258758 bytes (68.7% saved) in 1.69s -> report.optimized.pdf
 ```
 
 No toolchain? Prebuilt binaries for Linux, macOS, and Windows are on the
@@ -280,16 +280,17 @@ for a 374 KB file (89%) and 240 KB from a 2.2 MB paper. `--strip-private-data`
 It is pixel-identical — verified page by page — but the producing application
 loses its round trip, so it is opt-in.
 
-**Figures can keep a higher DPI than photos.** `--figure-dpi <DPI>`
-(library: `.with_figure_dpi(195.0)`, **unset by default**) is a *quality knob*,
-not a consent tier: images that a cheap pixel-statistic heuristic classifies as
+**Figures keep a higher DPI than photos.** `--figure-dpi <DPI>`
+(library: `.with_figure_dpi(195.0)`, **195 by default**, off through 0.4.11) is
+a *quality knob*, not a consent tier: images that a cheap pixel-statistic heuristic classifies as
 figure-like — charts, graphs, and diagrams carrying rendered text, where the
 ordinary target turns axis labels and wordmarks to mush while a photograph at
 the same DPI looks fine — are downsampled to this higher target instead of
 `--target-dpi`. Everything else keeps compressing at the ordinary target.
 
 ```sh
-picamatl report.pdf --figure-dpi 195
+picamatl report.pdf --figure-dpi 0     # treat charts like any other image
+picamatl report.pdf --figure-dpi 250   # keep them sharper still
 ```
 
 The classifier is heuristic-only — no OCR, no new dependencies, and it reuses
@@ -304,7 +305,7 @@ ordinary target than spend bytes on a photograph.
 
 It never makes output lossier. A higher figure target only raises the geometry
 fed to the candidates the pipeline was already going to build, so output is
-more faithful and at most larger than with the flag unset — and the
+more faithful and at most larger than with the knob off — and the
 never-larger-than-the-original contract is untouched. Values at or below
 `--target-dpi` are inert (that is what keeps the promise true), and it requires
 a positive `--target-dpi`, since `<= 0` already means "do not downsample".
@@ -362,15 +363,35 @@ picamatl report.pdf --no-pack-object-streams
 # Keep CCITT scans as CCITT, for readers without JBIG2 support
 picamatl scan.pdf --no-jbig2-bitonal-images
 
-# Keep charts and diagrams legible at a higher DPI than photographic content
-picamatl paper.pdf --figure-dpi 195
+# Smallest files, for sending
+picamatl paper.pdf --preset email
 ```
 
+### Presets
+
+`--preset <NAME>` (library: `OptimizeOptions::preset(Preset::Email)`) picks a
+set of options for one purpose:
+
+| | `email` | *no preset* | `print` | `full-quality` |
+|---|---|---|---|---|
+| For | sending; photos look softer | reading on a screen | paper; larger files | leaving images alone; largest files |
+| Photos | 110 DPI, quality 70 | 130 DPI, quality 78 | 300 DPI, quality 90 | unchanged |
+| Charts with lettering | 195 DPI | 195 DPI | 300 DPI | unchanged |
+| Graphics may become JPEG | yes | no | no | no |
+| Private data of design programs | removed | kept | kept | kept |
+| Type 1 fonts converted, extra lossless image options | yes | no | yes | yes |
+| Size of 32 real files | 50.7% | 54.7% | 65.2% | 70.3% |
+
+The sizes are percentages of the originals, 176.5 MB together. An option you
+give yourself wins over the preset, wherever it stands:
+`--preset email --jpeg-quality 80`. What a preset sets may be tuned in a later
+release; spell the options out if you need them fixed. `full-quality` is not
+PDF/A, the archiving standard: picamatl does not create PDF/A files.
+
 Every flag maps 1:1 to an `OptimizeOptions` builder method — with one spelling
-exception: `--allow-lossy` drives `with_allow_lossy_reencode()`. All defaults —
-including the boolean flags' on/off state shown under `--help` — are read from
-`OptimizeOptions::default()` at runtime, so the CLI can never drift from the
-library. Non-PDF input is rejected by header sniffing. No input file is ever
+exception: `--allow-lossy` drives `with_allow_lossy_reencode()`. All defaults
+and presets are read from the library at runtime, so the CLI can never drift
+from it. Non-PDF input is rejected by header sniffing. No input file is ever
 overwritten without `--force`: a file whose output would replace an input, or
 the output of another input, is reported and skipped. That includes the
 second run of a `--suffix` batch over the same folder; use `--output-dir` if
@@ -408,9 +429,10 @@ check the exit code too.
 
 ## Measured results
 
-All sizes in this section were measured on 2026-12-28 with a release build of
-`09b11ed` and Ghostscript 10.08.1. The page-render comparisons
-are those of 0.4.8, whose default output for these files is byte-identical.
+All sizes in this section were measured on 2026-12-29 with a release build of
+`a25531e` and Ghostscript 10.08.1. The page-render comparisons
+are those of 0.4.8, whose default output for the files compared is
+byte-identical.
 Timings come from a 16-core desktop in normal use, so expect them to vary by
 some 10%. The commands are in
 [`docs/hunts/docs-refresh-notes.md`](docs/hunts/docs-refresh-notes.md).
@@ -439,13 +461,17 @@ still in git history at `54872f9`; Ghostscript at mirrored settings — 130 DPI,
 On a public real-world document —
 [NASA TM-20210010291](https://ntrs.nasa.gov/citations/20210010291), a 16.8 MB
 58-page technical report — picamatl at defaults takes 16,804,107 bytes
-to **4,297,941 bytes, a 74.4% reduction**, byte-stable under repeated
-optimization (0.4.0 released at 4,443,883). Ghostscript's `/ebook` preset
-produces 4,931,396 bytes — picamatl is **12.8% smaller**, turns no lossless
-image into a JPEG, and keeps the accessibility structure tree. With explicit consent
-(`--allow-lossy`) picamatl reaches 3,254,032 bytes, smaller than
-Ghostscript's forced 130-DPI + `DCTEncode` lane, without ever re-encoding
-without consent.
+to **5,258,758 bytes, a 68.7% reduction**, byte-stable under repeated
+optimization. Ghostscript's `/ebook` preset produces 4,931,396 bytes, 6.2%
+less, but stores some of the lossless images as JPEG and drops the
+accessibility structure tree. Rendered at 200 DPI, picamatl's pages are closer
+to the original (mean difference 0.79 against 1.05 levels of 255).
+
+The report is full of charts, and since 0.4.12 the defaults keep those at 195
+DPI, because their lettering was hard to read at 130. With `--figure-dpi 0`,
+the behaviour of 0.4.11, it takes 4,297,941 bytes (25.6%). With consent to
+JPEG, `--preset email` reaches 3,224,964 bytes with the charts still at 195
+DPI, smaller than Ghostscript's forced 130-DPI + `DCTEncode` lane.
 
 ### NASA TM-20210010291 — flag comparison
 
@@ -453,10 +479,12 @@ without consent.
 | --- | ---: | ---: | --- |
 | input | 16,804,107 | 100% | 58-page technical report, tagged |
 | Ghostscript `/ebook` | 4,931,396 | 29.3% | stores some of the file's lossless images as JPEG (60 → 48 non-JPEG images); strips accessibility; AGPL |
-| **picamatl defaults** | **4,297,941** | **25.6%** | every image class handled; fonts subset; no encoding-class changes |
-| picamatl `--allow-lossy` q78 | 3,254,032 | 19.4% | + explicit consent: Flate photos → JPEG (incl. masked pairs), line art auto-declined |
+| **picamatl defaults** | **5,258,758** | **31.3%** | charts at 195 DPI, other images at 130; fonts subset; no encoding-class changes |
+| picamatl `--figure-dpi 0` | 4,297,941 | 25.6% | charts at 130 DPI like everything else |
+| picamatl `--allow-lossy` q78 | 3,796,720 | 22.6% | + explicit consent: Flate photos → JPEG (incl. masked pairs), line art auto-declined |
 | Ghostscript forced 130 DPI + DCT¹ | 3,691,333 | 22.0% | re-encodes *all* imagery incl. line art; strips accessibility; AGPL |
-| picamatl kitchen sink² | 2,945,043 | 17.5% | every opt-in flag, accessibility stripped |
+| picamatl kitchen sink² | 3,450,232 | 20.5% | every opt-in flag, accessibility stripped |
+| **picamatl `--preset email`** | **3,224,964** | **19.2%** | 110 DPI, quality 70, charts at 195 DPI; keeps accessibility |
 
 ¹ The `gs` lane of `scripts/bench-full.sh`. Ghostscript 10.07.1 gave
 3,054,642 bytes (18.2%) with the mirrored settings in August 2026; 10.08.1
@@ -486,7 +514,7 @@ What each level buys:
   heuristic declines line-art-like images (thin lines pick up visible JPEG
   mottling for marginal savings) and the flag never changes geometry the
   lossless path declined to change — one consent covers re-encoding only.
-  Measured effect on this report: −24.3% over defaults, with converted
+  Measured effect on this report: −27.8% over defaults, with converted
   streams visually indistinguishable at review zoom.
 - **`--flatten-forms`:** turns an interactive AcroForm document into a static
   one — every widget appearance is painted into the page it sat on, then
@@ -565,7 +593,7 @@ picamatl makes only with consent.
 The differentiators are the CTM-aware placement analysis, the fail-safe
 contract, and the license.
 
-### Five-document public corpus — full matrix (2026-12-28, `09b11ed`)
+### Five-document public corpus — full matrix (2026-12-29, `a25531e`)
 
 A five-file public corpus covering a 756-page technical spec, an arXiv paper,
 a 126-page IRS tax guide, an SSD framework document, and a tiny synthetic
@@ -610,7 +638,7 @@ Reading the matrix honestly:
   XObject clean-up: the 0.4.4 binary takes these five files to 40.0% of
   input, 0.4.5 to 36.6%.
 
-### Six-document expanded corpus — industry & edge-case sweep (2026-12-27)
+### Six-document expanded corpus — industry & edge-case sweep (2026-12-29)
 
 A second corpus targeting document classes absent from the first:
 academic preprint (arXiv 2303.08774), census statistical brief (government
@@ -622,10 +650,10 @@ footnotes as above:
 | Pipeline | arxiv-gpt4 | census | cmyk-jpeg | irs-w2 | nist-sp800 | wiki | TOTAL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | input | 5,245,564 B | 545,684 B | 374,080 B | 2,150,352 B | 1,480,377 B | 2,196,261 B | 11,992,318 B |
-| **picamatl** (defaults) | 37.9% | 51.2% | 78.1% | 63.7% | 58.0% | 44.4% | **48.0%** |
-| picamatl `--allow-lossy` | 31.2% | 51.2% | 78.1% | 63.7% | 57.6% | 30.8% | 42.6% |
-| + `--strip-accessibility` | 31.2% | 43.2% | 78.1% | 60.6% | 53.1% | 25.9% | 40.2% |
-| kitchen sink¹ | 16.5% | 35.9% | 67.4% | 57.4% | 39.6% | 22.7% | **30.3%** |
+| **picamatl** (defaults) | 37.9% | 51.2% | 78.1% | 63.7% | 58.5% | 44.4% | **48.1%** |
+| picamatl `--allow-lossy` | 31.2% | 51.2% | 78.1% | 63.7% | 58.1% | 30.8% | 42.7% |
+| + `--strip-accessibility` | 31.2% | 43.2% | 78.1% | 60.6% | 53.7% | 25.9% | 40.3% |
+| kitchen sink¹ | 16.5% | 35.9% | 67.4% | 57.4% | 40.1% | 22.7% | **30.4%** |
 | Ghostscript forced lossy² | 28.4% | 60.0% | 4.6% | 8.8% | 70.1% | 205.3%³ | 63.1% |
 
 ³ Larger than the input with Ghostscript 10.08.1; 10.07.1 gave 37.1% with
@@ -660,7 +688,7 @@ Findings from this sweep:
   [`docs/CMYK-JPEG.md`](docs/CMYK-JPEG.md).
 - **On the other four picamatl's kitchen sink is smaller:** arXiv preprint
   (16.5% vs 28.4%), census brief (35.9% vs 60.0% — vector charts plus fonts
-  respond to subsetting and Type1→CFF conversion), NIST SP 800-63B (39.6% vs
+  respond to subsetting and Type1→CFF conversion), NIST SP 800-63B (40.1% vs
   70.1%), and the Wikipedia render (22.7%; `--allow-lossy` alone takes it from
   44.4% to 30.8%; footnote 3 on the Ghostscript cell).
 - Combined across both corpora, picamatl's kitchen-sink configuration is
@@ -668,7 +696,7 @@ Findings from this sweep:
   provenance unless explicitly stripped, and preserves accessibility by
   default.
 
-### Sixteen-document consolidated matrix (2026-12-28, `09b11ed`)
+### Sixteen-document consolidated matrix (2026-12-29, `a25531e`)
 
 The full corpus — both earlier sweeps plus the XFA fixtures added with
 `--flatten-forms`. Kitchen sink now includes `--strip-private-data`
@@ -686,7 +714,7 @@ The full corpus — both earlier sweeps plus the XFA fixtures added with
 | census-brief | 545,684 B | 35.5% | 60.0% | 🏆 picamatl |
 | cmyk-jpeg | 374,080 B | 3.2% | 4.6% | 🏆 picamatl |
 | **irs-w2** | 2,150,352 B | **5.8%** | 8.8% | 🏆 picamatl |
-| nist-sp800-63b | 1,480,377 B | 39.6% | 70.1% | 🏆 picamatl |
+| nist-sp800-63b | 1,480,377 B | 40.1% | 70.1% | 🏆 picamatl |
 | pypdf-cmyk | 443,953 B | 94.2% | 101.1% | 🏆 picamatl |
 | wiki-cmyk-topic | 544,864 B | 42.4% | 494.4%⁴ | 🏆 picamatl |
 | wiki-pdf | 2,196,261 B | 22.7% | 205.3%⁴ | 🏆 picamatl |

@@ -208,12 +208,13 @@ it is complete. Killed in the middle of writing it, picamatl leaves a hidden
 
 Defaults may resample images stored at a higher resolution than the page shows,
 and re-encode JPEGs at quality 78. Text, vectors, tags, metadata and forms are
-kept. Options worth knowing in a service:
+kept. `OptimizeOptions::preset` starts from a set for one purpose instead
+(`Preset::Email`, `Print` or `FullQuality`). Options worth knowing in a service:
 
 | To | Set |
 |---|---|
 | leave every image's pixels alone | `with_target_dpi(0.0)` |
-| keep images sharper | a higher `with_target_dpi`, or `with_figure_dpi` for charts |
+| keep images sharper | a higher `with_target_dpi`; `with_figure_dpi` for charts (195 by default) |
 | support readers older than PDF 1.5 | `with_pack_object_streams(false)` |
 | support readers without JBIG2 | `with_jbig2_bitonal_images(false)` |
 
