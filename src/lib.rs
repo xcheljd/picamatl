@@ -265,6 +265,10 @@ use signatures::detect_signatures;
 
 pub use signatures::{SignatureInfo, SignatureKind};
 
+/// Default target for charts and diagrams, whose lettering is hard to read at
+/// [`TARGET_DPI`]. See [`OptimizeOptions::figure_dpi`].
+const FIGURE_DPI: f32 = 195.0;
+
 /// Target resolution for downsampled images, in dots per inch.
 const TARGET_DPI: f32 = 130.0;
 /// JPEG quality (0-100) for re-encoded images.
@@ -385,8 +389,9 @@ pub struct OptimizeOptions {
     /// requires a positive `target_dpi` — `target_dpi <= 0` means "do not
     /// downsample at all" and returns before any of this is consulted.
     ///
-    /// Costs one full-resolution decode per over-resolution image to classify,
-    /// so it is off by default. Default: `None`.
+    /// Costs one full-resolution decode per over-resolution image to classify.
+    /// Default: `Some(195.0)`. `None` treats charts like any other image, as
+    /// releases through 0.4.11 did by default.
     pub figure_dpi: Option<f32>,
 
     /// If true, remove the PDF's structure tree (accessibility metadata) for
@@ -618,6 +623,28 @@ pub struct OptimizeOptions {
     pub time_limit: Option<std::time::Duration>,
 }
 
+/// A set of options for one purpose, for [`OptimizeOptions::preset`].
+///
+/// [`OptimizeOptions::default`] sits between [`Email`](Preset::Email) and
+/// [`Print`](Preset::Print): it suits reading on a screen.
+///
+/// All three convert Type 1 fonts and turn on the lossless image options that
+/// are off by default. What a preset sets may be tuned in a minor release.
+///
+/// `#[non_exhaustive]`: presets may be added in a minor release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Preset {
+    /// The smallest files, for sending. Photos get softer (110 DPI, JPEG
+    /// quality 70), graphics may become JPEGs, and the private data design
+    /// programs leave for themselves is removed. Charts stay readable.
+    Email,
+    /// Sharp on paper: 300 DPI, JPEG quality 90.
+    Print,
+    /// No image loses resolution or quality.
+    FullQuality,
+}
+
 /// Which deflate implementation the final re-deflate and xref-stream passes
 /// use. See [`OptimizeOptions::deflate_backend`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -759,7 +786,7 @@ impl Default for OptimizeOptions {
             target_dpi: TARGET_DPI,
             jpeg_quality: JPEG_QUALITY,
             dpi_margin: DPI_MARGIN,
-            figure_dpi: None,
+            figure_dpi: Some(FIGURE_DPI),
             strip_accessibility: false,
             strip_metadata: false,
             strip_private_data: false,
@@ -785,6 +812,31 @@ impl Default for OptimizeOptions {
 /// future option a non-breaking (minor) release. `Copy`, so taking `self` by
 /// value is cheap.
 impl OptimizeOptions {
+    /// The options of a [`Preset`]. Setters chained after it change single
+    /// options:
+    ///
+    /// ```
+    /// use picamatl::{OptimizeOptions, Preset};
+    /// let options = OptimizeOptions::preset(Preset::Email).with_jpeg_quality(80);
+    /// assert_eq!(options.target_dpi, 110.0);
+    /// ```
+    #[must_use]
+    pub fn preset(preset: Preset) -> Self {
+        let base = Self::default()
+            .with_convert_type1(true)
+            .with_recompress_bitonal_images(true)
+            .with_collapse_gray_images(true);
+        match preset {
+            Preset::Email => base
+                .with_target_dpi(110.0)
+                .with_jpeg_quality(70)
+                .with_allow_lossy_reencode(true)
+                .with_strip_private_data(true),
+            Preset::Print => base.with_target_dpi(300.0).with_jpeg_quality(90),
+            Preset::FullQuality => base.with_target_dpi(0.0),
+        }
+    }
+
     /// Set the target downsampling resolution in DPI. See the field docs.
     #[must_use]
     pub fn with_target_dpi(mut self, dpi: f32) -> Self {
@@ -811,8 +863,7 @@ impl OptimizeOptions {
     ///
     /// Validated at the setter rather than at use, so the stored `Option` is
     /// always a usable DPI: a non-finite or non-positive `dpi` means "off" and
-    /// stores `None`. That makes `with_figure_dpi(0.0)` the natural CLI
-    /// default for an absent flag.
+    /// stores `None`.
     #[must_use]
     pub fn with_figure_dpi(mut self, dpi: f32) -> Self {
         self.figure_dpi = (dpi.is_finite() && dpi > 0.0).then_some(dpi);
@@ -1549,11 +1600,21 @@ fn plan_replacement(
     //     and `target_w`/`target_h` are read only on the over-resolution
     //     branches below. Skipping here is therefore not an approximation —
     //     it is the same answer without the full-resolution decode.
+    //
+    // Resampling softens edges, so a chart may no longer pass for one once it
+    // has been here, and the next run would take it down to the ordinary
+    // target after all. An image that is exactly the size this would give it
+    // therefore counts as a chart. One pixel of slack: the content minifier
+    // may round the placement.
+    let at_figure_size = options
+        .figure_dpi
+        .and_then(geometry_at)
+        .is_some_and(|(w, h, _)| w.abs_diff(px_w) <= 1 && h.abs_diff(px_h) <= 1);
     let promote = options
         .figure_dpi
         .is_some_and(|fig_dpi| fig_dpi > target_dpi)
         && over_resolution
-        && image_is_figure_like(doc, stream, &class, px_w, px_h);
+        && (at_figure_size || image_is_figure_like(doc, stream, &class, px_w, px_h));
     if promote {
         // `promote` is only true when `figure_dpi` is `Some`; `??` declines
         // rather than panicking if that ever stops holding, matching the
@@ -3406,6 +3467,13 @@ fn plan_jpx_conversions(doc: &Document, options: OptimizeOptions) -> Vec<JpxConv
             .iter()
             .any(|k| !matches!(stream.dict.get(k), Err(_) | Ok(Object::Null)))
         {
+            continue;
+        }
+        // Transparency stored inside the codestream.
+        if !matches!(
+            stream.dict.get(b"SMaskInData").map(|v| resolve(doc, v)),
+            Err(_) | Ok(Object::Null | Object::Integer(0))
+        ) {
             continue;
         }
         if !jpx::affordable(&stream.content) {

@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
-use picamatl::{DeflateBackend, OptimizeOptions, SignatureHandling, SignatureInfo};
+use picamatl::{DeflateBackend, OptimizeOptions, Preset, SignatureHandling, SignatureInfo};
 
 /// How far into the file to look for `%PDF-`. The PDF spec's implementation
 /// notes allow junk before the header; 1024 bytes is the tolerance most
@@ -115,28 +115,32 @@ struct Cli {
     #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
     time_limit: Option<std::time::Duration>,
 
-    /// Target resolution (DPI) for over-resolution images; <= 0 disables
-    /// downsampling
-    #[arg(long, value_name = "DPI",
-          default_value_t = OptimizeOptions::default().target_dpi)]
-    target_dpi: f32,
+    /// Start from the options for one purpose. Options you give yourself still
+    /// win. Without a preset, files suit reading on a screen
+    #[arg(long, value_enum, value_name = "PRESET")]
+    preset: Option<PresetArg>,
 
-    /// JPEG quality (1-100) for re-encoded images
-    #[arg(long, value_name = "Q",
-          default_value_t = OptimizeOptions::default().jpeg_quality,
+    #[arg(long, value_name = "DPI", help = with_default(
+        "Target resolution (DPI) for over-resolution images; <= 0 disables downsampling",
+        OptimizeOptions::default().target_dpi))]
+    target_dpi: Option<f32>,
+
+    #[arg(long, value_name = "Q", help = with_default(
+        "JPEG quality (1-100) for re-encoded images",
+        OptimizeOptions::default().jpeg_quality),
           value_parser = clap::value_parser!(u8).range(1..=100))]
-    jpeg_quality: u8,
+    jpeg_quality: Option<u8>,
 
-    /// Only downsample when effective DPI exceeds target-dpi by this factor
-    /// (minimum 1.0)
-    #[arg(long, value_name = "FACTOR",
-          default_value_t = OptimizeOptions::default().dpi_margin)]
-    dpi_margin: f32,
+    #[arg(long, value_name = "FACTOR", help = with_default(
+        "Only downsample when effective DPI exceeds target-dpi by this factor (minimum 1.0)",
+        OptimizeOptions::default().dpi_margin))]
+    dpi_margin: Option<f32>,
 
-    /// Higher target DPI for chart/diagram images with rendered text; requires
-    /// a positive --target-dpi and only acts above it; <= 0 disables
-    #[arg(long, value_name = "DPI", default_value_t = 0.0)]
-    figure_dpi: f32,
+    #[arg(long, value_name = "DPI", help = with_default(
+        "Higher target DPI for chart/diagram images with rendered text; only acts above a \
+         positive --target-dpi; 0 disables",
+        OptimizeOptions::default().figure_dpi.unwrap_or(0.0)))]
+    figure_dpi: Option<f32>,
 
     /// Strip the accessibility structure tree (accessibility-lossy)
     #[arg(long, overrides_with = "no_strip_accessibility")]
@@ -253,6 +257,34 @@ struct Cli {
     on_signature: Option<SignatureHandlingArg>,
 }
 
+/// Help text that names the library's default. The option itself stays `None`
+/// when absent, so that a preset can tell.
+fn with_default(help: &str, default: impl std::fmt::Display) -> String {
+    format!("{help} [default: {default}]")
+}
+
+/// CLI mirror of [`picamatl::Preset`] so the library type stays free of clap
+/// derives.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum PresetArg {
+    /// Smallest files; photos look softer, some graphics become JPEGs
+    Email,
+    /// Sharper photos, larger files
+    Print,
+    /// Image resolution and quality untouched, largest files
+    FullQuality,
+}
+
+impl From<PresetArg> for Preset {
+    fn from(arg: PresetArg) -> Self {
+        match arg {
+            PresetArg::Email => Preset::Email,
+            PresetArg::Print => Preset::Print,
+            PresetArg::FullQuality => Preset::FullQuality,
+        }
+    }
+}
+
 /// CLI mirror of [`picamatl::SignatureHandling`] so the library type stays
 /// free of clap derives. `None` (flag absent) keeps the library default.
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -289,12 +321,13 @@ impl From<DeflateBackendArg> for DeflateBackend {
 
 /// Fold a `--<flag>` / `--no-<flag>` pair down to one value. The pair
 /// mutually overrides in clap (last occurrence wins), so at most one of
-/// `yes` / `no` is set; when neither is, the library default stands.
-fn resolve(yes: bool, no: bool, library_default: bool) -> bool {
+/// `yes` / `no` is set; when neither is, `default` stands: the preset's value
+/// or the library's.
+fn resolve(yes: bool, no: bool, default: bool) -> bool {
     match (yes, no) {
         (true, _) => true,
         (_, true) => false,
-        (false, false) => library_default,
+        (false, false) => default,
     }
 }
 
@@ -307,12 +340,15 @@ fn parse_seconds(text: &str) -> Result<std::time::Duration, String> {
 }
 
 fn options_from(cli: &Cli) -> OptimizeOptions {
-    let d = OptimizeOptions::default();
+    let d = match cli.preset {
+        Some(preset) => OptimizeOptions::preset(preset.into()),
+        None => OptimizeOptions::default(),
+    };
     d.with_time_limit(cli.time_limit)
-        .with_target_dpi(cli.target_dpi)
-        .with_jpeg_quality(cli.jpeg_quality)
-        .with_dpi_margin(cli.dpi_margin)
-        .with_figure_dpi(cli.figure_dpi)
+        .with_target_dpi(cli.target_dpi.unwrap_or(d.target_dpi))
+        .with_jpeg_quality(cli.jpeg_quality.unwrap_or(d.jpeg_quality))
+        .with_dpi_margin(cli.dpi_margin.unwrap_or(d.dpi_margin))
+        .with_figure_dpi(cli.figure_dpi.or(d.figure_dpi).unwrap_or(0.0))
         .with_strip_accessibility(resolve(
             cli.strip_accessibility,
             cli.no_strip_accessibility,
@@ -803,6 +839,44 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn options(args: &[&str]) -> OptimizeOptions {
+        let name_and_input = ["picamatl", "in.pdf"];
+        options_from(&Cli::parse_from(name_and_input.iter().chain(args)))
+    }
+
+    #[test]
+    fn no_flags_means_the_library_defaults() {
+        let want = format!("{:?}", OptimizeOptions::default());
+        assert_eq!(format!("{:?}", options(&[])), want);
+    }
+
+    #[test]
+    fn presets_match_the_library_and_explicit_options_win() {
+        for (name, preset) in [
+            ("email", Preset::Email),
+            ("print", Preset::Print),
+            ("full-quality", Preset::FullQuality),
+        ] {
+            let want = format!("{:?}", OptimizeOptions::preset(preset));
+            assert_eq!(format!("{:?}", options(&["--preset", name])), want);
+        }
+        // Even an option that repeats the library default, and in any order.
+        let mixed = options(&[
+            "--jpeg-quality",
+            "78",
+            "--no-allow-lossy",
+            "--preset",
+            "email",
+            "--figure-dpi",
+            "0",
+        ]);
+        assert_eq!(mixed.jpeg_quality, 78);
+        assert!(!mixed.allow_lossy_reencode);
+        assert_eq!(mixed.figure_dpi, None);
+        assert_eq!(mixed.target_dpi, 110.0);
+        assert!(mixed.strip_private_data);
+    }
     use picamatl::SignatureKind;
 
     fn info(object: Option<(u32, u16)>, kind: SignatureKind) -> SignatureInfo {

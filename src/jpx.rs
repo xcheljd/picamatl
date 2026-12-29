@@ -18,7 +18,8 @@ const MAX_PRECINCTS: u64 = 1 << 18;
 /// Smallest code block area, as a power of two (16 x 16).
 const MIN_BLOCK_EXP: u8 = 8;
 
-/// Whether decoding `data` stays within the budgets above.
+/// Whether decoding `data` stays within the budgets above and gives the right
+/// picture.
 pub(crate) fn affordable(data: &[u8]) -> bool {
     codestream(data).and_then(check_codestream).is_some()
 }
@@ -89,6 +90,13 @@ fn check_codestream(d: &[u8]) -> Option<()> {
     let components = u64::from(be16(d, 40)?);
     // One gray or three colour planes, plus alpha at most.
     if !(1..=4).contains(&components) || tw == 0 || th == 0 {
+        return None;
+    }
+    // The decoder gets these wrong: an image that does not start at the origin
+    // of its grid, or components of different sizes, as in chroma subsampling.
+    // Each component has three bytes: depth, horizontal and vertical step.
+    let steps = d.get(42..42 + 3 * components as usize)?;
+    if (x0, y0) != (0, 0) || steps.chunks(3).any(|c| c[1..] != [1, 1]) {
         return None;
     }
     let samples = x1.checked_sub(x0)?.checked_mul(y1.checked_sub(y0)?)?;
@@ -273,6 +281,18 @@ mod tests {
             .concat();
             assert!(!affordable(&jp2));
         }
+    }
+
+    #[test]
+    fn shapes_the_decoder_gets_wrong_are_declined() {
+        let good = stream(100, 100, 100, 3, &COD);
+        // The offsets of the image, then the steps of the second component.
+        for at in [19, 23, 46, 47] {
+            let mut data = good.clone();
+            data[at] += 1;
+            assert!(!affordable(&data), "{at}");
+        }
+        assert!(affordable(&good));
     }
 
     #[test]

@@ -2039,10 +2039,9 @@ fn lossy_reencode_declines_line_art() {
 }
 
 #[test]
-fn figure_dpi_defaults_off_and_validates_at_the_setter() {
-    assert_eq!(OptimizeOptions::default().figure_dpi, None);
-    // <= 0 and non-finite mean "off", so the CLI's absent-flag sentinel
-    // (0.0) and a fat-fingered value both land on today's behavior.
+fn figure_dpi_defaults_on_and_validates_at_the_setter() {
+    assert_eq!(OptimizeOptions::default().figure_dpi, Some(195.0));
+    // <= 0 and non-finite mean "off".
     for bad in [0.0f32, -1.0, -195.0, f32::NAN, f32::INFINITY] {
         assert_eq!(
             OptimizeOptions::default().with_figure_dpi(bad).figure_dpi,
@@ -2061,18 +2060,19 @@ fn figure_dpi_promotes_a_chart_to_the_higher_target() {
     // 400 px into 100 pt ⇒ 288 effective DPI, over-resolution at both the
     // 130 default (181 px) and a 195 figure target (271 px).
     let pdf = build_pdf_flate_raw(&chart_pixels(400, 400), 400, 100, 3);
+    let off = OptimizeOptions::default().with_figure_dpi(0.0);
     assert_eq!(
-        image_dims(&optimize(&pdf)),
+        image_dims(&optimize_with_options(&pdf, off)),
         (181, 181),
         "the flag-off shape"
     );
-
-    let opts = OptimizeOptions::default().with_figure_dpi(195.0);
+    let out = optimize(&pdf);
     assert_eq!(
-        image_dims(&optimize_with_options(&pdf, opts)),
+        image_dims(&out),
         (271, 271),
         "a chart must land at the figure target, not the ordinary one"
     );
+    assert_eq!(optimize(&out), out, "and stay there");
 }
 
 #[test]
@@ -2083,7 +2083,7 @@ fn figure_dpi_leaves_photographic_content_at_the_ordinary_target() {
     let opts = OptimizeOptions::default().with_figure_dpi(195.0);
     assert_eq!(
         optimize_with_options(&pdf, opts),
-        optimize(&pdf),
+        optimize_with_options(&pdf, opts.with_figure_dpi(0.0)),
         "a photograph must get byte-identical output with the flag on"
     );
 }
@@ -2095,7 +2095,7 @@ fn figure_dpi_at_or_below_the_ordinary_target_is_inert() {
     // geometry — so the output stays byte-identical AND the classifier's
     // full-resolution decode is never paid for.
     let pdf = build_pdf_flate_raw(&chart_pixels(400, 400), 400, 100, 3);
-    let baseline = optimize(&pdf);
+    let baseline = optimize_with_options(&pdf, OptimizeOptions::default().with_figure_dpi(0.0));
     for dpi in [1.0f32, 72.0, 129.9, 130.0] {
         let opts = OptimizeOptions::default().with_figure_dpi(dpi);
         assert_eq!(
@@ -2130,9 +2130,11 @@ fn figure_dpi_promotes_a_masked_chart_pair_to_one_geometry() {
     let mask = flate_pixels(400, 400, 1);
     let pdf = build_pdf_smask_flate_ext(400, 100, &base, &mask, |_| {}, |_| {});
 
-    let (_, dw, dh, dmask) = smask_base_info(&optimize(&pdf));
+    let off = OptimizeOptions::default().with_figure_dpi(0.0);
+    let plain = optimize_with_options(&pdf, off);
+    let (_, dw, dh, dmask) = smask_base_info(&plain);
     assert_eq!((dw, dh), (181, 181), "the flag-off pair shape");
-    assert_eq!(mask_shape(&optimize(&pdf), dmask).1, 181);
+    assert_eq!(mask_shape(&plain, dmask).1, 181);
 
     let opts = OptimizeOptions::default().with_figure_dpi(195.0);
     let out = optimize_with_options(&pdf, opts);
@@ -7030,6 +7032,11 @@ fn a_jpeg2000_image_is_not_converted_to_save_under_five_percent() {
         ));
         let planned = !plan_jpx_conversions(&doc, options).is_empty();
         assert_eq!(planned, converted, "{jpeg} of {stored}");
+        // Not when the image holds its own transparency.
+        for obj in doc.objects.values_mut() {
+            obj.as_stream_mut().unwrap().dict.set("SMaskInData", 1);
+        }
+        assert!(plan_jpx_conversions(&doc, options).is_empty());
     }
 }
 
@@ -7044,4 +7051,26 @@ fn a_jpeg_with_too_many_scan_markers_is_not_decoded() {
     let length = (markers.len() as u16 + 2).to_be_bytes();
     let crafted = [&jpeg[..2], &[0xFF, 0xFE], &length, &markers, &jpeg[2..]].concat();
     assert!(decode_jpeg(&crafted, 16, 16).is_none());
+}
+
+#[test]
+fn presets_order_by_size_and_quality() {
+    // A photo and a chart stored at 288 DPI on the page.
+    let photo = build_pdf_flate_raw(&photo_pixels(800, 800, 3), 800, 200, 3);
+    let chart = build_pdf_flate_raw(&chart_pixels(400, 400), 400, 100, 3);
+    let run = |pdf: &[u8], preset| {
+        let options = OptimizeOptions::preset(preset);
+        let out = optimize_with_options(pdf, options);
+        assert_eq!(optimize_with_options(&out, options), out, "{preset:?}");
+        out
+    };
+    let email = run(&photo, crate::Preset::Email);
+    let default = optimize(&photo);
+    let full = run(&photo, crate::Preset::FullQuality);
+    assert!(email.len() < default.len() && default.len() < full.len());
+    assert_eq!(image_dims(&email).0, 306, "110 DPI over 200 points");
+    assert_eq!(image_dims(&full).0, 800);
+    assert_eq!(image_dims(&run(&photo, crate::Preset::Print)).0, 800);
+    // The chart keeps its lettering even in the smallest preset.
+    assert_eq!(image_dims(&run(&chart, crate::Preset::Email)).0, 271);
 }
