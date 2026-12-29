@@ -433,7 +433,7 @@ are not targets.
   against the original.
 - NASA TM-20210010291: input re-downloadable from
   [ntrs.nasa.gov](https://ntrs.nasa.gov/citations/20210010291). At
-  `049b960` (2026-12-28): defaults → 4,297,941 B (25.6% of input, 74.4%
+  `09b11ed` (2026-12-29): defaults → 4,297,941 B (25.6% of input, 74.4%
   saved); `--figure-dpi 195` → 5,258,758 B (31.3%); `--target-dpi 0` →
   15,587,907 B (92.8%, no image resampled). The commands and every other
   number are in `docs/hunts/docs-refresh-notes.md`.

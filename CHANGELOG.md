@@ -7,14 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-29
+
 ### Added
 
 - **`--json`** prints one JSON object per input to stdout: sizes, time, broken
   signatures, and why a file was left alone.
 - **`--time-limit SECONDS`** and `OptimizeOptions::with_time_limit`: give up on
   a file after about that long and return it unchanged. Off by default.
-- `OptimizeReport::unchanged` gives that reason in the library, as the new
-  `UnchangedReason`. The note the CLI prints for an unchanged file now names
+- `OptimizeReport::unchanged` says in the library why a file was left alone, as
+  the new `UnchangedReason`. The note the CLI prints for an unchanged file now names
   it too, instead of always saying that no reduction is possible.
 
 ### Fixed
@@ -944,7 +946,8 @@ Releases through 0.4.0 were published under the crate name `amatl`; see the
 0.4.1 entry. 0.1.0 and 0.2.0 predate this repository's release tags, so they
 have no compare links below.
 
-[Unreleased]: https://github.com/xcheljd/picamatl/compare/v0.4.10...HEAD
+[Unreleased]: https://github.com/xcheljd/picamatl/compare/v0.4.11...HEAD
+[0.4.11]: https://github.com/xcheljd/picamatl/compare/v0.4.10...v0.4.11
 [0.4.10]: https://github.com/xcheljd/picamatl/compare/v0.4.9...v0.4.10
 [0.4.9]: https://github.com/xcheljd/picamatl/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/xcheljd/picamatl/compare/v0.4.7...v0.4.8

@@ -198,3 +198,9 @@ byte-identical to 0.4.9. Page renders were not repeated.
 Median of three runs, same desktop: nasa 1.32 s; irs-1040gi 3.69 s, with
 `--figure-dpi 195` 3.74 s; adobe-spec 5.35 s and 5.28 s. The added object-stream
 count costs about 0.7 s on adobe-spec.
+
+## Refresh of 2026-12-29, 0.4.11 (`09b11ed`)
+
+Every size lane again, Ghostscript 10.08.1. The README tables are unchanged.
+Default output of the 32 local files is byte-identical to 0.4.10. Timings and
+page renders of the README were not repeated.
