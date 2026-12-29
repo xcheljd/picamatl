@@ -205,7 +205,7 @@ Every size lane again, Ghostscript 10.08.1. The README tables are unchanged.
 Default output of the 32 local files is byte-identical to 0.4.10. Timings and
 page renders of the README were not repeated.
 
-## Refresh of 2026-12-29, sharp charts by default (`a25531e`)
+## Refresh of 2026-12-29, sharp charts by default (`befc8c7`)
 
 Every size lane again, Ghostscript 10.08.1. The defaults now hold
 `--figure-dpi 195`, which changes two files of these corpora: the NASA report
