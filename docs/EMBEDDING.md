@@ -221,6 +221,9 @@ Every other option is off by default because it gives something up. The
 [API documentation](https://docs.rs/picamatl/latest/picamatl/struct.OptimizeOptions.html)
 says what.
 
+Whatever the options, a linearized file ("fast web view") that is rewritten
+loses that layout.
+
 ## Versions
 
 - picamatl is before 1.0. Under Cargo's rules a 0.4.x update will not break

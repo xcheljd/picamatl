@@ -1487,3 +1487,111 @@ fn a_time_limit_returns_the_input_soon() {
     assert!(run(Some(Duration::from_secs(3600))).0 == whole);
     assert!(run(Some(Duration::MAX)).0 == whole);
 }
+
+/// Hybrid files list some objects twice over: as free in the table for old
+/// readers, and for the others in a stream named by `/XRefStm`. The newest
+/// section decides, whichever of the two it uses.
+#[test]
+fn hybrid_files_keep_their_newest_objects() {
+    for name in [
+        "hybrid_hidden_update_of_plain",
+        "hybrid_plain_update_of_hidden",
+        "hybrid_update_deletes_hidden_annot",
+    ] {
+        let pdf = fixture(name);
+        assert!(holds(&pdf, b"/XRefStm"), "{name}");
+        let out = optimize_with_options(&pdf, OptimizeOptions::default());
+        assert!(out.len() < pdf.len(), "{name}");
+        assert!(!holds(&out, b"/XRefStm"), "{name}");
+        let doc = Document::load_mem(&out).unwrap();
+        let page = doc.get_pages()[&1];
+        let content = doc.get_page_content(page);
+        assert!(holds(&content, b"(GOOD) Tj"), "{name}");
+        // The deleted annotation stays deleted.
+        let page = doc.get_dictionary(page).unwrap();
+        let annots = page.get(b"Annots").and_then(Object::as_array);
+        for annot in annots.into_iter().flatten() {
+            let gone = match annot {
+                Object::Reference(id) => matches!(doc.get_object(*id), Err(_) | Ok(Object::Null)),
+                other => matches!(other, Object::Null),
+            };
+            assert!(gone, "{name}: {annot:?}");
+        }
+    }
+}
+
+/// Attached files are data, whatever they look like: content that could be
+/// tidied up, or a PDF that could be optimized.
+#[test]
+fn attached_files_and_portfolios_keep_every_byte() {
+    let attached: [&[u8]; 4] = [
+        &b"q   1.0000 0  0 1 0 0   cm\n".repeat(200),
+        &fixture("hybrid_hidden_update_of_plain"),
+        b"",
+        // Twice the same: may share one stream, but both names stay.
+        b"",
+    ];
+    let mut doc = Document::with_version("1.7");
+    let mut names = Vec::new();
+    for (n, data) in attached.iter().enumerate() {
+        let size = i64::try_from(data.len()).unwrap();
+        let file = doc.add_object(Stream::new(
+            dictionary! { "Type" => "EmbeddedFile", "Params" => dictionary! { "Size" => size } },
+            data.to_vec(),
+        ));
+        let name = Object::string_literal(format!("file {n}"));
+        let spec = dictionary! {
+            "Type" => "Filespec", "F" => name.clone(), "EF" => dictionary! { "F" => file },
+            "CI" => dictionary! { "Order" => i64::try_from(n).unwrap() },
+        };
+        names.push(name);
+        names.push(doc.add_object(spec).into());
+    }
+    let content = doc.add_object(Stream::new(Dictionary::new(), b"q Q ".repeat(500)));
+    let mut doc =
+        Document::load_mem(&one_page(&mut doc, dictionary! { "Contents" => content })).unwrap();
+    let catalog = doc.catalog_mut().unwrap();
+    let files = dictionary! { "EmbeddedFiles" => dictionary! { "Names" => names } };
+    catalog.set("Names", files);
+    let field = dictionary! { "Subtype" => "N", "N" => Object::string_literal("Order") };
+    let schema = dictionary! { "Order" => field };
+    catalog.set(
+        "Collection",
+        dictionary! { "View" => "D", "Schema" => schema },
+    );
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).unwrap();
+
+    let out = optimize_with_options(&pdf, OptimizeOptions::default());
+    assert!(out.len() < pdf.len());
+    let doc = Document::load_mem(&out).unwrap();
+    let get = |dict: &Dictionary, key: &[u8]| -> Object {
+        let value = dict.get(key).unwrap();
+        doc.dereference(value).unwrap().1.clone()
+    };
+    let catalog = doc.catalog().unwrap();
+    let collection = get(catalog, b"Collection");
+    let schema = get(collection.as_dict().unwrap(), b"Schema");
+    assert!(schema.as_dict().unwrap().has(b"Order"));
+    let tree = get(get(catalog, b"Names").as_dict().unwrap(), b"EmbeddedFiles");
+    let names = get(tree.as_dict().unwrap(), b"Names");
+    let names = names.as_array().unwrap();
+    assert_eq!(names.len(), 2 * attached.len());
+    for (n, data) in attached.iter().enumerate() {
+        assert_eq!(
+            names[2 * n].as_str().unwrap(),
+            format!("file {n}").as_bytes()
+        );
+        let spec = doc
+            .dereference(&names[2 * n + 1])
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let file = get(get(spec, b"EF").as_dict().unwrap(), b"F");
+        assert!(
+            file.as_stream().unwrap().get_plain_content().unwrap() == *data,
+            "file {n}"
+        );
+    }
+}

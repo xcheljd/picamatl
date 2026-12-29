@@ -839,6 +839,14 @@ supporting them means bundling megabytes of Adobe mapping tables for a
 shrinking legacy corpus. In both cases the affected fonts are left entirely
 untouched and the output is always a valid PDF.
 
+**Fast web view is removed.** A linearized PDF, laid out so that the first page
+appears before the download ends, comes back smaller but in the ordinary
+layout. If you serve large files over slow connections and need this, run
+`qpdf --linearize` on the result.
+
+**Attachments and portfolios** keep every attached file byte for byte. Picamatl
+may compress how they are stored, but does not optimize PDFs inside them.
+
 ## Maintenance notes & constraints
 
 - **lopdf 0.48 with `default-features = false`**: keeps lopdf's datetime
