@@ -2272,7 +2272,7 @@ fn lossy_reencode_never_compounds_a_declined_downsample() {
             .unwrap();
     let opts = OptimizeOptions::default().with_allow_lossy_reencode(true);
     let (target_w, target_h) = (253u32, 253u32);
-    let (flate_out, _) = plan_flate(&doc, stream, 400, 400, target_w, target_h).unwrap();
+    let (flate_out, _) = plan_flate(&doc, stream, 400, 400, target_w, target_h, None).unwrap();
     assert!(
         flate_out.len() >= stream.content.len(),
         "premise: the lossless downsample must grow ({} -> {})",
@@ -6973,7 +6973,7 @@ fn a_downsample_that_grows_the_image_is_not_planned() {
             s.dict.has(b"Width").then_some((id, s))
         })
         .unwrap();
-    let (resampled, _) = plan_flate(&doc, stream, 400, 400, 253, 253).unwrap();
+    let (resampled, _) = plan_flate(&doc, stream, 400, 400, 253, 253, None).unwrap();
     assert!(resampled.len() >= stream.content.len(), "premise");
     assert!(plan_replacement(&doc, id, (140.0, 140.0), OptimizeOptions::default()).is_none());
 }
@@ -7073,4 +7073,38 @@ fn presets_order_by_size_and_quality() {
     assert_eq!(image_dims(&run(&photo, crate::Preset::Print)).0, 800);
     // The chart keeps its lettering even in the smallest preset.
     assert_eq!(image_dims(&run(&chart, crate::Preset::Email)).0, 271);
+}
+
+/// The chart test looks at the colors of a palette image. They must not be
+/// stored in place of its indices.
+#[test]
+fn a_chart_with_a_palette_and_no_mask_is_left_alone() {
+    let gray: Vec<u8> = (0..=255u8).flat_map(|v| [v; 3]).collect();
+    // One byte per pixel: read as gray it is a chart, and so is what the
+    // palette makes of it.
+    let indices: Vec<u8> = chart_pixels(400, 400).chunks(3).map(|px| px[0]).collect();
+    let mut doc = Document::with_version("1.5");
+    let mut image = Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 400, "Height" => 400,
+            "BitsPerComponent" => 8,
+            "ColorSpace" => vec![
+                "Indexed".into(), "DeviceRGB".into(), 255.into(),
+                Object::String(gray, lopdf::StringFormat::Hexadecimal),
+            ],
+        },
+        indices.clone(),
+    );
+    image.compress().unwrap();
+    let dict = image.dict.clone();
+    let id = doc.add_object(image);
+    let Object::Stream(stream) = &doc.objects[&id] else {
+        unreachable!()
+    };
+    let class = classify_filter(&doc, dict.get(b"Filter").unwrap());
+    let (figure, decoded) = image_is_figure_like(&doc, stream, &class, 400, 400);
+    assert!(figure, "premise: a chart");
+    assert!(decoded.is_none());
+    let pdf = wrap_image_pdf(&mut doc, id, 100);
+    assert_eq!(image_dims(&optimize(&pdf)), (400, 400));
 }

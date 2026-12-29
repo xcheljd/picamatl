@@ -6,11 +6,13 @@
 //! failure fails open. The tuning constants and their calibration corpora are
 //! documented on the constants themselves.
 
+use image::DynamicImage;
 use lopdf::Document;
 
 use crate::cmyk::decode_cmyk_jpeg_scaled;
 use crate::{
-    decode_flate_image, decode_indexed_flate_image, decode_jpeg, jpeg_route, FilterClass, JpegRoute,
+    decode_flate_image, decode_indexed_flate_image, decode_jpeg, is_indexed, jpeg_route,
+    FilterClass, JpegRoute,
 };
 
 /// Metrics behind the line-art guard, computed in a single pass over decoded
@@ -201,22 +203,25 @@ fn figure_metrics_source(
     class: &FilterClass,
     px_w: u32,
     px_h: u32,
-) -> Option<(Vec<u8>, usize, u32, u32)> {
+) -> Option<(DynamicImage, usize, u32, u32)> {
     match class {
         FilterClass::DctOnly => match jpeg_route(&stream.content) {
             JpegRoute::Cmyk => {
                 let img = decode_cmyk_jpeg_scaled(&stream.content, u32::MAX, u32::MAX)?;
-                Some((img.data, 4, img.width, img.height))
+                // Four plain channels; that the last one is no alpha does not
+                // matter to the metrics.
+                let (w, h) = (img.width, img.height);
+                let img = image::RgbaImage::from_raw(w, h, img.data)?;
+                Some((DynamicImage::ImageRgba8(img), 4, w, h))
             }
             JpegRoute::GrayOrRgb => {
                 let (img, is_gray) = decode_jpeg(&stream.content, u32::MAX, u32::MAX)?;
                 let (w, h) = (img.width(), img.height());
-                let (pixels, channels) = if is_gray {
-                    (img.to_luma8().into_raw(), 1)
+                Some(if is_gray {
+                    (DynamicImage::ImageLuma8(img.into_luma8()), 1, w, h)
                 } else {
-                    (img.to_rgb8().into_raw(), 3)
-                };
-                Some((pixels, channels, w, h))
+                    (DynamicImage::ImageRgb8(img.into_rgb8()), 3, w, h)
+                })
             }
             JpegRoute::Decline => None,
         },
@@ -230,12 +235,7 @@ fn figure_metrics_source(
                 decode_indexed_flate_image(doc, stream, px_w, px_h)
                     .map(|i| (i.expanded, i.channels))
             })?;
-            let pixels = if channels == 1 {
-                img.to_luma8().into_raw()
-            } else {
-                img.to_rgb8().into_raw()
-            };
-            Some((pixels, channels, px_w, px_h))
+            Some((img, channels, px_w, px_h))
         }
         _ => None,
     }
@@ -268,17 +268,29 @@ fn figure_metrics_source(
 /// adds no new exposure to hostile payloads: it decodes the SAME bytes the
 /// over-resolution branch below was already going to hand the same decoders,
 /// under the same [`crate::optimize_with_options`] `catch_unwind` boundary.
+///
+/// Also returns the image when it is what `decode_flate_image` gives, which
+/// saves decoding it again. Never for a palette image: the metrics look at its
+/// colors, not at what the stream holds.
 pub(crate) fn image_is_figure_like(
     doc: &Document,
     stream: &lopdf::Stream,
     class: &FilterClass,
     px_w: u32,
     px_h: u32,
-) -> bool {
-    let Some((pixels, channels, w, h)) = figure_metrics_source(doc, stream, class, px_w, px_h)
-    else {
-        return false;
-    };
+) -> (bool, Option<DynamicImage>) {
+    match figure_metrics_source(doc, stream, class, px_w, px_h) {
+        Some((img, channels, w, h)) => {
+            let figure = is_figure_like(img.as_bytes(), channels, w, h);
+            let reusable =
+                matches!(class, FilterClass::FlateOnly) && !is_indexed(doc, &stream.dict);
+            (figure, reusable.then_some(img))
+        }
+        None => (false, None),
+    }
+}
+
+fn is_figure_like(pixels: &[u8], channels: usize, w: u32, h: u32) -> bool {
     // `line_art_metrics` indexes `w * h * channels` bytes unconditionally; a
     // decoder that returned a shorter buffer than its own reported geometry
     // would panic there. Decline instead.
@@ -289,10 +301,33 @@ pub(crate) fn image_is_figure_like(
     {
         return false;
     }
-    let m = line_art_metrics(&pixels, channels, w, h);
-    m.background >= FIGURE_MIN_BACKGROUND
-        && m.background < FIGURE_MAX_BACKGROUND
-        && m.edges >= FIGURE_MIN_EDGES
+    // The background rules out most photographs, and is the cheaper half.
+    let total = (w as usize * h as usize).max(1) as f64;
+    let background = match histogram(pixels, channels).iter().max() {
+        Some(&count) => f64::from(count) / total,
+        None => return false,
+    };
+    (FIGURE_MIN_BACKGROUND..FIGURE_MAX_BACKGROUND).contains(&background)
+        && line_art_metrics(pixels, channels, w, h).edges >= FIGURE_MIN_EDGES
+}
+
+/// How often each color occurs, quantized as in [`line_art_metrics`]. Empty
+/// for a channel count that has no metrics.
+fn histogram(pixels: &[u8], channels: usize) -> Vec<u32> {
+    fn count<const N: usize>(pixels: &[u8]) -> Vec<u32> {
+        let mut histogram = vec![0u32; 1 << (5 * N)];
+        for px in pixels.as_chunks::<N>().0 {
+            let key = px.iter().fold(0, |key, s| (key << 5) | usize::from(s >> 3));
+            histogram[key] += 1;
+        }
+        histogram
+    }
+    match channels {
+        1 => count::<1>(pixels),
+        3 => count::<3>(pixels),
+        4 => count::<4>(pixels),
+        _ => Vec::new(),
+    }
 }
 
 /// Largest per-channel spread (max − min sample) that still counts as ONE
@@ -621,12 +656,12 @@ pub(crate) mod tests {
             &indices,
         );
         let direct = image(Object::Name(b"DeviceRGB".to_vec()), &rgb);
-        let rgb_verdict = image_is_figure_like(&doc, &direct, &FilterClass::FlateOnly, w, h);
+        let rgb_verdict = image_is_figure_like(&doc, &direct, &FilterClass::FlateOnly, w, h).0;
         assert!(rgb_verdict, "control: the RGB chart is figure-like");
         let id = doc.add_object(indexed);
         let stream = doc.get_object(id).unwrap().as_stream().unwrap();
         assert_eq!(
-            image_is_figure_like(&doc, stream, &FilterClass::FlateOnly, w, h),
+            image_is_figure_like(&doc, stream, &FilterClass::FlateOnly, w, h).0,
             rgb_verdict,
             "an /Indexed chart classifies like its expanded pixels"
         );
@@ -653,7 +688,11 @@ pub(crate) mod tests {
                     .unwrap_or_else(|| panic!("{name} must decode for classification"));
             assert_eq!(channels, 4, "{name} keeps its four components");
             assert_eq!((dw, dh), (w, h), "{name} must decode at full resolution");
-            assert_eq!(pixels.len(), (w as usize) * (h as usize) * 4, "{name}");
+            assert_eq!(
+                pixels.as_bytes().len(),
+                (w as usize) * (h as usize) * 4,
+                "{name}"
+            );
             // The gate itself must run without panicking on a 20-bit key.
             let _ = image_is_figure_like(&doc, stream, &FilterClass::DctOnly, w, h);
         }
@@ -673,20 +712,14 @@ pub(crate) mod tests {
             FilterClass::Jbig2Only,
             FilterClass::Other,
         ] {
-            assert!(!image_is_figure_like(&doc, stream, &class, 64, 64));
+            assert!(!image_is_figure_like(&doc, stream, &class, 64, 64).0);
         }
         // Right class, undecodable payload — on both routes.
         let junk = Stream::new(
             stream.dict.clone(),
             b"\xff\xd8\xff not a real jpeg payload".to_vec(),
         );
-        assert!(!image_is_figure_like(
-            &doc,
-            &junk,
-            &FilterClass::FlateOnly,
-            64,
-            64
-        ));
+        assert!(!image_is_figure_like(&doc, &junk, &FilterClass::FlateOnly, 64, 64).0);
         // (The DCT route's malformed-payload behavior is covered end-to-end by
         // `figure_dpi_returns_the_original_bytes_on_a_corrupt_over_resolution_jpeg`
         // instead: mozjpeg PANICS on a malformed stream rather than returning
@@ -695,12 +728,6 @@ pub(crate) mod tests {
         // true of the `plan_dct_resize_verified` call this classifier sits next to.)
         //
         // Lying geometry: the dict claims a size the payload cannot fill.
-        assert!(!image_is_figure_like(
-            &doc,
-            stream,
-            &FilterClass::FlateOnly,
-            4096,
-            4096
-        ));
+        assert!(!image_is_figure_like(&doc, stream, &FilterClass::FlateOnly, 4096, 4096).0);
     }
 }

@@ -1610,11 +1610,14 @@ fn plan_replacement(
         .figure_dpi
         .and_then(geometry_at)
         .is_some_and(|(w, h, _)| w.abs_diff(px_w) <= 1 && h.abs_diff(px_h) <= 1);
-    let promote = options
+    let mut decoded = None;
+    let mut promote = options
         .figure_dpi
         .is_some_and(|fig_dpi| fig_dpi > target_dpi)
-        && over_resolution
-        && (at_figure_size || image_is_figure_like(doc, stream, &class, px_w, px_h));
+        && over_resolution;
+    if promote && !at_figure_size {
+        (promote, decoded) = image_is_figure_like(doc, stream, &class, px_w, px_h);
+    }
     if promote {
         // `promote` is only true when `figure_dpi` is `Some`; `??` declines
         // rather than panicking if that ever stops holding, matching the
@@ -1813,7 +1816,7 @@ fn plan_replacement(
             // and shipped. `--allow-lossy` is consent to re-encode, not
             // consent to re-litigate a resampling decision the lossless path
             // already declined.
-            let lossless = plan_flate(doc, stream, px_w, px_h, target_w, target_h);
+            let lossless = plan_flate(doc, stream, px_w, px_h, target_w, target_h, decoded);
             let lossless_declined = lossless
                 .as_ref()
                 .is_some_and(|(out, _)| out.len() >= stream.content.len());
@@ -2431,7 +2434,8 @@ fn plan_flate_smask_pair_downsample(
     // Flate route (8bpc only, no /Decode, capped inflate + exact length check,
     // plain-vs-Up-predictor output selection). Flate is lossless; the
     // exact decode-back lives in `encode_flate_raster`.
-    let (base_out, decode_parms) = plan_flate(doc, base_stream, px_w, px_h, target_w, target_h)?;
+    let (base_out, decode_parms) =
+        plan_flate(doc, base_stream, px_w, px_h, target_w, target_h, None)?;
 
     // Mask: decode (JPEG or Flate) + resample to the SAME geometry + Flate
     // re-encode, verified by its own exact decode-back.
@@ -2792,6 +2796,7 @@ const MAX_FLATE_PIXEL_BYTES: u64 = 256 * 1024 * 1024;
 /// Up-predictor variant and a plain no-predictor variant, keeping the smaller
 /// ([`encode_flate_raster`]).
 /// `/ColorSpace` is never touched, so no artifact-class change is possible.
+/// `decoded` is what [`decode_flate_image`] gives for `stream`, if known.
 ///
 /// Every eligibility gate returns `None` (image untouched) on doubt. Decoding
 /// is done with our own capped inflate + spec-correct predictor inversion
@@ -2812,8 +2817,15 @@ fn plan_flate(
     px_h: u32,
     target_w: u32,
     target_h: u32,
+    decoded: Option<DynamicImage>,
 ) -> Option<(Vec<u8>, Option<lopdf::Dictionary>)> {
-    let (img, channels) = decode_flate_image(doc, stream, px_w, px_h)?;
+    let (img, channels) = match decoded {
+        Some(img) => {
+            let channels = usize::from(img.color().channel_count());
+            (img, channels)
+        }
+        None => decode_flate_image(doc, stream, px_w, px_h)?,
+    };
     let resized = img.resize_exact(target_w, target_h, image::imageops::FilterType::Lanczos3);
     let raw = if channels == 3 {
         resized.into_rgb8().into_raw()
