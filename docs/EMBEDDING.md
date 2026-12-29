@@ -30,13 +30,21 @@ The call is synchronous and does no file or network I/O. `optimize` and
 ## There is no error to handle
 
 The functions return bytes, not a `Result`. Whatever goes wrong, you get your
-input back and `report.rewritten` is false. That one answer covers a file that
-is not a PDF, a damaged or password-protected one, a feature picamatl does not
-rewrite, and a file it could not make smaller. The report does not say which.
+input back and `report.rewritten` is false. `report.unchanged` then says why:
 
-- If you must reject files that are not PDFs, check that before the call. The
-  command-line tool does; the library does not.
-- picamatl is not a validator. An unchanged file may be fine or broken.
+| `UnchangedReason` | `as_str()` | Meaning |
+|---|---|---|
+| `NothingToGain` | `nothing-to-gain` | read, and nothing your options allow makes it smaller |
+| `Unreadable` | `unreadable` | not a PDF, or too damaged to read at all |
+| `Encrypted` | `encrypted` | needs a password, or its encryption cannot be kept exactly |
+| `Damaged` | `damaged` | parts are missing or ambiguous; a rewrite could lose something |
+| `OverLimits` | `over-limits` | would take too much memory or time |
+| `InternalError` | `internal-error` | a bug in picamatl or a library it uses; please report it |
+
+- The reason is the first obstacle met. New ones may be added, so handle
+  unknown values.
+- picamatl is not a validator. `NothingToGain` does not mean the file is sound,
+  and a viewer may well open a `Damaged` one.
 - Files encrypted with an empty user password are optimized and stay
   encrypted the same way.
 
@@ -173,6 +181,9 @@ then enforces memory and time. The command-line tool is enough:
 | 2 | wrong options |
 | 124 | `timeout` stopped it |
 | 134 | it ran out of memory and aborted |
+
+With `--json`, the tool also prints one JSON object per file to stdout, with the
+sizes and the reason a file was left alone; the README describes the fields.
 
 Treat every code but 0 as "keep the original". The output appears only when
 it is complete. Killed in the middle of writing it, picamatl leaves a hidden

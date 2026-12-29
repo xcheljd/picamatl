@@ -1406,3 +1406,32 @@ fn long_shared_resources_finish() {
         assert!(started.elapsed() < Duration::from_secs(limit), "{name}");
     }
 }
+
+#[test]
+fn the_reason_for_an_unchanged_file_is_named() {
+    use picamatl::{optimize_with_report, UnchangedReason};
+    let reason = |pdf: &[u8]| {
+        let (out, report) = optimize_with_report(pdf, OptimizeOptions::default());
+        assert_eq!(report.rewritten, report.unchanged.is_none());
+        assert_eq!(report.rewritten, out != pdf);
+        report.unchanged
+    };
+    let content = sloppy_content("/Length LEN");
+    let good = raw_pdf(&[CATALOG, ONE_PAGE, PAGE, &content]);
+    assert_eq!(reason(&good), None);
+    let done = optimize_with_options(&good, OptimizeOptions::default());
+    assert_eq!(reason(&done), Some(UnchangedReason::NothingToGain));
+    assert_eq!(reason(b"plain text"), Some(UnchangedReason::Unreadable));
+    let locked = std::fs::read("fixtures/encrypted/r4-aes-userpw.pdf").unwrap();
+    assert_eq!(reason(&locked), Some(UnchangedReason::Encrypted));
+    let lost = raw_pdf(&[CATALOG, ONE_PAGE, PAGE, &sloppy_content("")]);
+    assert_eq!(reason(&lost), Some(UnchangedReason::Damaged));
+
+    // One page naming a stream more often than any real file does.
+    let page = format!(
+        "<</Type/Page/Parent 2 0 R/Contents[{}]>>",
+        "4 0 R ".repeat(200_002)
+    );
+    let costly = raw_pdf(&[CATALOG, ONE_PAGE, page.as_bytes(), &content]);
+    assert_eq!(reason(&costly), Some(UnchangedReason::OverLimits));
+}

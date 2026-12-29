@@ -3233,9 +3233,16 @@ fn panic_in_the_pipeline_returns_the_input() {
     let input = build_pdf(400, 100);
     assert_ne!(optimize(&input), input, "the fixture must be rewritable");
     PANIC_IN_PIPELINE.with(|p| p.set(true));
-    let caught = std::panic::catch_unwind(|| optimize(&input));
+    let caught = std::panic::catch_unwind(|| {
+        crate::optimize_with_report(&input, OptimizeOptions::default())
+    });
     PANIC_IN_PIPELINE.with(|p| p.set(false));
-    assert_eq!(caught.expect("the panic escaped"), input);
+    let (out, report) = caught.expect("the panic escaped");
+    assert_eq!(out, input);
+    assert_eq!(
+        report.unchanged,
+        Some(crate::UnchangedReason::InternalError)
+    );
 }
 
 /// A truncated JPEG is an ordinary decode error: the input comes back.

@@ -28,6 +28,8 @@ Feature roadmap. Last revised: 2026-12-27.
   new public `optimize_with_report` returning `(Vec<u8>, OptimizeReport)`
   alongside `OptimizeReport` / `SignatureInfo` / `SignatureKind`. The library
   still performs no I/O — the binary owns the warning text.
+- `--json`: one machine-readable line per file, with the reason a file was left
+  alone (`UnchangedReason` in the library).
 - v0.4.5 — encrypted PDFs stay encrypted, PDF/A-1 files stay valid, lossless
   JBIG2 for CCITT scans on by default, legacy-filter and palette-image support,
   and the first audit's fixes.
@@ -46,9 +48,8 @@ Feature roadmap. Last revised: 2026-12-27.
 
 1. **macOS and Windows tests**: run the test suite there, not only the
    release builds.
-2. **JSON output** for scripting (`--json`, a machine-readable summary).
-3. **Presets**: `--preset web/print/archive` mapping to curated flag sets.
-4. **Corpus growth**: broader third-party document classes in the benchmark
+2. **Presets**: `--preset web/print/archive` mapping to curated flag sets.
+3. **Corpus growth**: broader third-party document classes in the benchmark
    corpus.
 
 ## Considering

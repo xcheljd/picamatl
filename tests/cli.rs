@@ -804,3 +804,85 @@ fn a_strip_that_could_not_run_is_reported() {
     assert!(err.contains("still holds everything"), "{err}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The raw value of `key` in a one-line JSON object without spaces.
+fn json_field<'a>(line: &'a str, key: &str) -> &'a str {
+    let at = line
+        .find(&format!("\"{key}\":"))
+        .unwrap_or_else(|| panic!("no {key}: {line}"));
+    let value = &line[at + key.len() + 3..];
+    &value[..value.find([',', '}']).unwrap()]
+}
+
+#[test]
+fn json_describes_every_file_of_a_batch() {
+    let dir = folder("json", &["a.pdf"]);
+    std::fs::write(dir.join("b.pdf"), b"%PDF-1.4\nnothing").unwrap();
+    std::fs::write(dir.join("c.pdf"), b"plain text").unwrap();
+    let out_dir = dir.join("out");
+    let run = |input: &Path| {
+        let mut cmd = picamatl();
+        cmd.arg(input)
+            .arg("--json")
+            .arg("--output-dir")
+            .arg(&out_dir);
+        cmd.output().unwrap()
+    };
+    let out = run(&dir);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+
+    assert_eq!(json_field(lines[0], "status"), "\"optimized\"");
+    assert_eq!(json_field(lines[0], "reason"), "null");
+    let size = |path: PathBuf| std::fs::metadata(path).unwrap().len().to_string();
+    assert_eq!(json_field(lines[0], "input_bytes"), size(dir.join("a.pdf")));
+    assert_eq!(
+        json_field(lines[0], "output_bytes"),
+        size(out_dir.join("a.pdf"))
+    );
+
+    assert_eq!(json_field(lines[1], "status"), "\"unchanged\"");
+    assert_eq!(json_field(lines[1], "reason"), "\"unreadable\"");
+    assert_eq!(json_field(lines[2], "status"), "\"error\"");
+    assert!(json_field(lines[2], "error").contains("is not a PDF"));
+    // People still get their messages.
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be read as a PDF"));
+
+    let signed = signed_fixture(&format!("picamatl-json-signed-{}", std::process::id()));
+    let text = String::from_utf8(run(&signed).stdout).unwrap();
+    assert!(
+        text.contains("\"broken_signatures\":[{\"kind\":\"signature field\",\"object\":["),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn json_stays_one_valid_line_for_odd_names_and_reports_a_full_stdout() {
+    let dir = folder("json-odd", &["q\"b\\n\n\u{1b}\u{2028}é.pdf"]);
+    let mut cmd = picamatl();
+    let out = cmd
+        .arg(&dir)
+        .args(["--json", "--suffix", "-s"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains(r#"q\"b\\n\u000a\u001b\u2028é.pdf"#), "{text}");
+
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut cmd = picamatl();
+    cmd.arg(&dir)
+        .arg("--json")
+        .arg("--output-dir")
+        .arg(dir.join("out"))
+        .stdout(full);
+    assert_eq!(cmd.output().unwrap().status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(dir);
+}

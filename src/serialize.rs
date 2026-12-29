@@ -1502,7 +1502,6 @@ mod pdfa1_tests {
         Document::load_mem(&pdf).expect("fixture must load");
         // The compliant rewrite exists but is not smaller than the input ...
         let (rewrite, _) = try_optimize(&pdf, OptimizeOptions::default()).unwrap();
-        let rewrite = rewrite.expect("the image merge is real work");
         assert_classic_layout(&rewrite, "PDF/A-1 rewrite");
         assert!(
             rewrite.len() >= pdf.len(),
@@ -1715,7 +1714,6 @@ mod header_version_tests {
         let pdf = compact_flate_pdf("1.1");
         Document::load_mem(&pdf).expect("fixture must load");
         let (rewrite, _) = try_optimize(&pdf, no_pack()).unwrap();
-        let rewrite = rewrite.expect("the image merge is real work");
         // The rewrite declares what it uses ...
         assert!(rewrite.starts_with(b"%PDF-1.2\n"), "rewrite header raised");
         assert!(

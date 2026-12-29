@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`--json`** prints one JSON object per input to stdout: sizes, time, broken
+  signatures, and why a file was left alone.
+- `OptimizeReport::unchanged` gives that reason in the library, as the new
+  `UnchangedReason`. The note the CLI prints for an unchanged file now names
+  it too, instead of always saying that no reduction is possible.
+
 ### Fixed
 
 - Fonts and images used by the icon of a form button (`/MK`) keep what the

@@ -105,6 +105,11 @@ struct Cli {
     #[arg(long, value_name = "SUFFIX", allow_hyphen_values = true)]
     suffix: Option<String>,
 
+    /// Print one JSON object per input to stdout, each on its own line;
+    /// messages for people still go to stderr
+    #[arg(long)]
+    json: bool,
+
     /// Target resolution (DPI) for over-resolution images; <= 0 disables
     /// downsampling
     #[arg(long, value_name = "DPI",
@@ -571,7 +576,74 @@ impl Taken {
     }
 }
 
-fn optimize_one(input: &std::path::Path, cli: &Cli, taken: &mut Taken) -> Result<(), String> {
+/// `text` as a JSON string.
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            // U+2028 and U+2029 are legal, but end a line in some readers.
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The `--json` line for a file that was written.
+fn json_result(
+    input: &std::path::Path,
+    output: &std::path::Path,
+    (input_bytes, output_bytes): (usize, usize),
+    seconds: f64,
+    report: &picamatl::OptimizeReport,
+) -> String {
+    let status = if report.rewritten {
+        "optimized"
+    } else {
+        "unchanged"
+    };
+    let reason = match report.unchanged {
+        Some(reason) => json_string(reason.as_str()),
+        None => "null".to_string(),
+    };
+    let signatures: Vec<String> = report
+        .signatures
+        .iter()
+        .map(|signature| {
+            let object = match signature.object {
+                Some((number, generation)) => format!("[{number},{generation}]"),
+                None => "null".to_string(),
+            };
+            let kind = json_string(signature.kind.label());
+            format!("{{\"kind\":{kind},\"object\":{object}}}")
+        })
+        .collect();
+    format!(
+        "{{\"input\":{},\"status\":\"{status}\",\"reason\":{reason},\"output\":{},\
+         \"input_bytes\":{input_bytes},\"output_bytes\":{output_bytes},\
+         \"seconds\":{seconds:.3},\"broken_signatures\":[{}]}}",
+        json_string(&input.to_string_lossy()),
+        json_string(&output.to_string_lossy()),
+        signatures.join(",")
+    )
+}
+
+/// The `--json` line for a file that failed.
+fn json_error(input: &std::path::Path, message: &str) -> String {
+    format!(
+        "{{\"input\":{},\"status\":\"error\",\"error\":{}}}",
+        json_string(&input.to_string_lossy()),
+        json_string(message)
+    )
+}
+
+/// Optimize one file and return its `--json` line.
+fn optimize_one(input: &std::path::Path, cli: &Cli, taken: &mut Taken) -> Result<String, String> {
     let shown_in = input.display();
     let bytes = std::fs::read(input).map_err(|e| format!("cannot read {shown_in}: {e}"))?;
 
@@ -617,13 +689,19 @@ fn optimize_one(input: &std::path::Path, cli: &Cli, taken: &mut Taken) -> Result
         "{shown_in}: {in_len} bytes -> {out_len} bytes \
          ({saved:.1}% saved) in {secs:.2}s -> {shown_out}"
     );
-    if out_len == in_len {
-        say!("note: no size reduction possible; wrote a byte-for-byte copy");
+    if let Some(reason) = report.unchanged {
+        say!("note: {reason}; wrote a byte-for-byte copy");
         if cli.strip_metadata || cli.strip_private_data || cli.strip_accessibility {
             say!("note: the copy still holds everything the --strip options would remove");
         }
     }
-    Ok(())
+    Ok(json_result(
+        input,
+        &output_path,
+        (in_len, out_len),
+        secs,
+        &report,
+    ))
 }
 
 fn run(cli: &Cli) -> Result<(), RunError> {
@@ -649,9 +727,19 @@ fn run(cli: &Cli) -> Result<(), RunError> {
     for input in &inputs {
         // Batch semantics: one bad file must not lose the rest. The failure
         // count still turns the overall exit code nonzero.
-        if let Err(message) = optimize_one(input, cli, &mut taken) {
+        let result = optimize_one(input, cli, &mut taken);
+        if let Err(message) = &result {
             failed += 1;
             say!("error: {message}");
+        }
+        if cli.json {
+            use std::io::Write;
+            let line = result.unwrap_or_else(|message| json_error(input, &message));
+            // Unlike stderr, this is what the caller asked for. Stop: nobody
+            // would learn about the files that follow.
+            if let Err(e) = writeln!(std::io::stdout(), "{line}") {
+                return Err(format!("cannot write to stdout: {e}").into());
+            }
         }
     }
     if failed > 0 {

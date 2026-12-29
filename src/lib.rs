@@ -658,6 +658,76 @@ pub struct OptimizeReport {
     /// document; false when they are the input, byte for byte (nothing to
     /// do, a parse error, a caught panic, or a non-shrinking result).
     pub rewritten: bool,
+    /// Why the input came back as it was; `None` exactly when `rewritten` is
+    /// true.
+    pub unchanged: Option<UnchangedReason>,
+}
+
+/// Why [`optimize_with_report`] returned the input.
+///
+/// It names the first obstacle met, not every one, and says nothing about
+/// parts left alone inside a file that was rewritten. `Display` gives a
+/// sentence for people, [`UnchangedReason::as_str`] a stable name for
+/// programs.
+///
+/// `#[non_exhaustive]`: reasons may be split further in a minor release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum UnchangedReason {
+    /// The file was read, and nothing these options allow makes it smaller.
+    NothingToGain,
+    /// The file is not a PDF, or is too damaged to be read at all.
+    Unreadable,
+    /// The file needs a password, or its encryption could not be reproduced
+    /// exactly.
+    Encrypted,
+    /// The file was read, but parts of it are missing, contradict each other,
+    /// or can be understood in two ways. A rewrite could lose something.
+    Damaged,
+    /// Optimizing the file would take too much memory or time.
+    OverLimits,
+    /// A bug: picamatl or a library it uses failed. Worth reporting.
+    InternalError,
+}
+
+impl UnchangedReason {
+    /// A name that stays the same across releases, such as
+    /// `nothing-to-gain`. The CLI prints it with `--json`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnchangedReason::NothingToGain => "nothing-to-gain",
+            UnchangedReason::Unreadable => "unreadable",
+            UnchangedReason::Encrypted => "encrypted",
+            UnchangedReason::Damaged => "damaged",
+            UnchangedReason::OverLimits => "over-limits",
+            UnchangedReason::InternalError => "internal-error",
+        }
+    }
+}
+
+impl std::fmt::Display for UnchangedReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            UnchangedReason::NothingToGain => "no size reduction possible",
+            UnchangedReason::Unreadable => "the file cannot be read as a PDF",
+            UnchangedReason::Encrypted => {
+                "the file needs a password or uses encryption that cannot be kept exactly"
+            }
+            UnchangedReason::Damaged => {
+                "the file is damaged or ambiguous, and a rewrite could lose something"
+            }
+            UnchangedReason::OverLimits => "the file would take too much memory or time",
+            UnchangedReason::InternalError => "an internal error occurred",
+        })
+    }
+}
+
+/// Any lopdf error after the file has been loaded.
+impl From<lopdf::Error> for UnchangedReason {
+    fn from(_: lopdf::Error) -> Self {
+        UnchangedReason::InternalError
+    }
 }
 
 /// Written by hand, NOT derived: a derived `Default` would zero the numeric
@@ -904,6 +974,7 @@ pub fn optimize_with_options(input: &[u8], options: OptimizeOptions) -> Vec<u8> 
 /// let (bytes, report) = optimize_with_report(b"not a pdf", OptimizeOptions::default());
 /// assert_eq!(bytes, b"not a pdf");
 /// assert!(!report.rewritten);
+/// assert_eq!(report.unchanged, Some(picamatl::UnchangedReason::Unreadable));
 /// assert!(report.signatures.is_empty());
 /// ```
 pub fn optimize_with_report(input: &[u8], options: OptimizeOptions) -> (Vec<u8>, OptimizeReport) {
@@ -913,25 +984,32 @@ pub fn optimize_with_report(input: &[u8], options: OptimizeOptions) -> (Vec<u8>,
     // a panic deep in the JPEG decoder, the mozjpeg encoder, or lopdf. Catch it
     // here so a panic becomes the same graceful fallback as any other failure.
     let result = std::panic::catch_unwind(|| try_optimize(input, options));
-    match result {
-        // A rewritten document that actually got smaller. Everything else —
-        // Ok(None) (nothing to do), a lopdf error, or a caught panic — falls
-        // through to returning the input unchanged.
+    let reason = match result {
+        // A rewritten document that actually got smaller. Everything else
+        // falls through to returning the input unchanged.
         //
         // The signatures ride along ONLY on this arm, and that is the whole
         // point: every other arm hands back `input` verbatim, so no
         // /ByteRange digest moved and there is nothing to warn about. A
         // report built here cannot describe an invalidation that did not
         // happen.
-        Ok(Ok((Some(out), signatures))) if out.len() < input.len() => (
-            out,
-            OptimizeReport {
+        Ok(Ok((out, signatures))) if out.len() < input.len() => {
+            let report = OptimizeReport {
                 signatures,
                 rewritten: true,
-            },
-        ),
-        _ => (input.to_vec(), OptimizeReport::default()),
-    }
+                unchanged: None,
+            };
+            return (out, report);
+        }
+        Ok(Ok(_)) => UnchangedReason::NothingToGain,
+        Ok(Err(reason)) => reason,
+        Err(_panic) => UnchangedReason::InternalError,
+    };
+    let report = OptimizeReport {
+        unchanged: Some(reason),
+        ..OptimizeReport::default()
+    };
+    (input.to_vec(), report)
 }
 
 /// Follow reference chains to the concrete object (bounded to avoid cycles).
@@ -4427,31 +4505,31 @@ fn null_dangling_references(doc: &mut Document) {
     }
 }
 
-/// The outcome of one optimization attempt: the rewrite (if any) plus the
-/// signatures detected in the input.
-type OptimizeOutcome = (Option<Vec<u8>>, Vec<SignatureInfo>);
-
-/// Returns `Ok((None, _))` when there was genuinely nothing to do, so the
-/// caller can hand back the original bytes without anyone allocating a
-/// throwaway copy of them. `Ok((Some(bytes), _))` is a real, rewritten
-/// document.
+/// The rewritten document and the signatures detected in the *input*, or why
+/// there is no rewrite. The caller compares sizes.
 ///
-/// The second element is the signatures detected in the *input*. It travels
-/// out rather than being reported here so that the caller — which is the only
-/// place that knows whether the rewrite was actually kept — decides whether
-/// anyone hears about it.
-fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcome, lopdf::Error> {
+/// The signatures travel out rather than being reported here so that the
+/// caller — which is the only place that knows whether the rewrite was
+/// actually kept — decides whether anyone hears about it.
+fn try_optimize(
+    input: &[u8],
+    options: OptimizeOptions,
+) -> Result<(Vec<u8>, Vec<SignatureInfo>), UnchangedReason> {
     #[cfg(test)]
     tests::panic_if_armed();
     let Some(load_limit) = limits::load_limit(input) else {
         // Parsing them could exhaust memory, which nothing below could turn
         // into a pass-through.
-        return Ok((None, Vec::new()));
+        return Err(UnchangedReason::OverLimits);
     };
     let mut doc = Document::load_mem_with_options(
         input,
         lopdf::LoadOptions::with_max_decompressed_size(load_limit),
-    )?;
+    )
+    .map_err(|error| match error {
+        lopdf::Error::Decryption(_) | lopdf::Error::InvalidPassword => UnchangedReason::Encrypted,
+        _ => UnchangedReason::Unreadable,
+    })?;
 
     // Signature detection. Every save path re-serializes from scratch, so a
     // /ByteRange digest is invalidated whether or not any pass touches the
@@ -4480,7 +4558,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // lopdf removes `/Encrypt` from the trailer when it decrypts.
     let encryption = match encrypt::decide(&doc, input) {
         encrypt::Decision::Plain => None,
-        encrypt::Decision::Decline => return Ok((None, signatures)),
+        encrypt::Decision::Decline => return Err(UnchangedReason::Encrypted),
         encrypt::Decision::Reencrypt(plan) => Some(plan),
     };
 
@@ -4500,7 +4578,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     let mut repeats = 0usize;
     for (_, page_id) in doc.get_pages() {
         if !pages.insert(page_id) {
-            return Ok((None, signatures));
+            return Err(UnchangedReason::Damaged);
         }
         let has_contents = doc
             .get_object(page_id)
@@ -4516,16 +4594,16 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
                 .iter()
                 .any(|&id| !matches!(doc.get_object(id), Ok(Object::Stream(_))))
         {
-            return Ok((None, signatures));
+            return Err(UnchangedReason::Damaged);
         }
         repeats += ids.iter().filter(|&&id| !content_ids.insert(id)).count();
         if repeats > limits::MAX_REPEATED_CONTENTS {
-            return Ok((None, signatures));
+            return Err(UnchangedReason::OverLimits);
         }
     }
 
     if lost_objects(&doc, input) || intake::doubtful(&doc, input) {
-        return Ok((None, signatures));
+        return Err(UnchangedReason::Damaged);
     }
 
     // The PDF/A decline, decided ONCE here on the input and passed to every
@@ -4739,7 +4817,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
         // document whose fonts nothing else qualifies to touch.
         && !(options.strip_hinting && fonts::any_type1c_hint_work(&doc, pdfa))
     {
-        return Ok((None, signatures));
+        return Err(UnchangedReason::NothingToGain);
     }
 
     for r in replacements {
@@ -4960,14 +5038,14 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // strictly removed at least one object. Runs before prune so the orphan
     // cleanup sees an already-compacted object set.
     if !dedup_to_fixpoint(&mut doc) {
-        return Ok((None, signatures));
+        return Err(UnchangedReason::OverLimits);
     }
     // Share byte-identical direct `/Resources` dicts of forms through one
     // indirect object. AFTER the fixpoint, so the dicts' references are
     // already canonical (see `formslim::share_form_resources`); a shared dict
     // equal to an existing object then merges in the fixpoint re-run.
     if formslim::share_form_resources(&mut doc, form_gate) && !dedup_to_fixpoint(&mut doc) {
-        return Ok((None, signatures));
+        return Err(UnchangedReason::OverLimits);
     }
 
     // Drop orphaned objects, then Flate-compress any uncompressed content
@@ -5010,7 +5088,7 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     let refiltered = refilter_flate_images(&mut doc, options.deflate_backend, pdfa);
     if !refiltered.is_empty() {
         if !dedup_to_fixpoint(&mut doc) {
-            return Ok((None, signatures));
+            return Err(UnchangedReason::OverLimits);
         }
         doc.prune_objects();
     }
@@ -5031,13 +5109,12 @@ fn try_optimize(input: &[u8], options: OptimizeOptions) -> Result<OptimizeOutcom
     // done and must not sit in memory beside those copies.
     drop(doc);
     match encryption {
-        None => Ok((Some(out), signatures)),
+        None => Ok((out, signatures)),
         // The proof failed somewhere: the input comes back unchanged rather
         // than as an unencrypted or unproven file.
-        Some(plan) => Ok((
-            encrypt::reencrypt(&out, &plan, options.deflate_backend),
-            signatures,
-        )),
+        Some(plan) => encrypt::reencrypt(&out, &plan, options.deflate_backend)
+            .map(|out| (out, signatures))
+            .ok_or(UnchangedReason::Encrypted),
     }
 }
 

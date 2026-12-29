@@ -57,8 +57,8 @@ cargo install picamatl
 picamatl report.pdf
 ```
 
-Both lines below go to stderr; stdout stays empty so picamatl composes cleanly
-in a pipeline:
+Both lines below go to stderr; stdout stays empty unless you ask for
+[`--json`](#json-output):
 
 ```text
 no --output given: writing to report.optimized.pdf (use -o to choose a path, --output-dir/--suffix for batches, or --force to overwrite the input)
@@ -376,7 +376,35 @@ the output of another input, is reported and skipped. That includes the
 second run of a `--suffix` batch over the same folder; use `--output-dir` if
 you repeat a batch. On success the CLI prints
 input → output size, percent saved, and elapsed time — on **stderr**, like
-every other message it emits; stdout carries only `--help` and `--version`.
+every other message it emits; stdout carries only `--json`, `--help` and
+`--version`.
+
+### JSON output
+
+`--json` prints one JSON object per input to stdout, each on its own line, as
+soon as the file is done. The messages on stderr stay the same.
+
+```bash
+picamatl ~/scans --output-dir ~/small --json 2>/dev/null
+```
+
+```json
+{"input":"scans/a.pdf","status":"optimized","reason":null,"output":"small/a.pdf","input_bytes":662107,"output_bytes":117101,"seconds":0.031,"broken_signatures":[]}
+{"input":"scans/b.pdf","status":"unchanged","reason":"nothing-to-gain","output":"small/b.pdf","input_bytes":117101,"output_bytes":117101,"seconds":0.024,"broken_signatures":[]}
+{"input":"scans/c.pdf","status":"error","error":"scans/c.pdf is not a PDF (no %PDF- header in the first 1 KiB)"}
+```
+
+| Field | Value |
+|---|---|
+| `status` | `optimized`, `unchanged` (the output is an exact copy) or `error` (nothing was written) |
+| `reason` | why the file is unchanged: `nothing-to-gain`, `unreadable`, `encrypted`, `damaged`, `over-limits` or `internal-error`; else `null` |
+| `broken_signatures` | signatures the rewrite invalidated, as `{"kind":"signature field","object":[7,0]}`; always empty with `--on-signature silence` |
+| `error` | the message, only with `status` `error` |
+
+Fields and reasons may be added later; existing ones keep their meaning. Bytes
+in a file name that are not UTF-8 appear as U+FFFD. Mistakes that concern the
+whole run, such as an unknown option or a folder without PDFs, print no JSON:
+check the exit code too.
 
 ## Measured results
 
