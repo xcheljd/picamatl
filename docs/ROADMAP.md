@@ -63,6 +63,7 @@ Feature roadmap. Last revised: 2026-12-27.
 ## Known limits
 
 - One public test file (of 1,134) still loses 17 bytes on a second run.
+  Another loses 5 with the lossless image options that the presets turn on.
 - Two of those files render slightly differently in Ghostscript, at the edges
   of letters, after font subsetting; poppler draws them the same.
 - Form flattening keeps the value a field shows, even if the form stores a
