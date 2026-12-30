@@ -272,6 +272,7 @@ fn figure_metrics_source(
 /// Also returns the image when it is what `decode_flate_image` gives, which
 /// saves decoding it again. Never for a palette image: the metrics look at its
 /// colors, not at what the stream holds.
+#[cfg(test)]
 pub(crate) fn image_is_figure_like(
     doc: &Document,
     stream: &lopdf::Stream,
@@ -279,15 +280,152 @@ pub(crate) fn image_is_figure_like(
     px_w: u32,
     px_h: u32,
 ) -> (bool, Option<DynamicImage>) {
+    let (kind, img) = image_kind(doc, stream, class, px_w, px_h, true, None);
+    (kind == ImageKind::Figure, img)
+}
+
+/// What an image shows, as far as its target resolution depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageKind {
+    /// See [`image_is_figure_like`].
+    Figure,
+    /// See [`is_text_page`].
+    Text,
+    Other,
+}
+
+/// Tells the kinds apart with one decode. Figures are looked for only if
+/// `figures`, text only if `text` holds the arguments for [`is_text_page`].
+/// A figure wins, as its target is the higher one by default.
+pub(crate) fn image_kind(
+    doc: &Document,
+    stream: &lopdf::Stream,
+    class: &FilterClass,
+    px_w: u32,
+    px_h: u32,
+    figures: bool,
+    text: Option<(f32, f64)>,
+) -> (ImageKind, Option<DynamicImage>) {
     match figure_metrics_source(doc, stream, class, px_w, px_h) {
         Some((img, channels, w, h)) => {
-            let figure = is_figure_like(img.as_bytes(), channels, w, h);
+            let kind = if figures && is_figure_like(img.as_bytes(), channels, w, h) {
+                ImageKind::Figure
+            } else if text.is_some_and(|(dpi, share)| {
+                is_text_page(img.as_bytes(), channels, w as usize, h as usize, dpi, share)
+            }) {
+                ImageKind::Text
+            } else {
+                ImageKind::Other
+            };
             let reusable =
                 matches!(class, FilterClass::FlateOnly) && !is_indexed(doc, &stream.dict);
-            (figure, reusable.then_some(img))
+            (kind, reusable.then_some(img))
         }
-        None => (false, None),
+        None => (ImageKind::Other, None),
     }
+}
+
+/// Smallest share of a page's busy tiles that must look like text.
+pub(crate) const TEXT_MIN_SHARE: f64 = 0.8;
+/// The same for an image already at the text target, so that a page near the
+/// limit does not lose its status to the resampling of the first run.
+pub(crate) const TEXT_MIN_SHARE_SETTLED: f64 = 0.7;
+
+/// Is this a scanned page of text?
+///
+/// Text is two-toned at close range: dark strokes on lighter paper, the paper
+/// about as light everywhere, and more paper than ink. So the page is cut into
+/// tiles of about 4 mm, a line or two of print. Tiles without contrast are
+/// margins. Of the others, the given share must look like that. Pictures fail
+/// on the paper (theirs differs from tile to tile) or on the two tones.
+///
+/// Brightness is averaged down to about 150 DPI first, which removes noise and
+/// makes the answer much the same at any scan resolution. `dpi` is that of the
+/// image on the page.
+fn is_text_page(px: &[u8], channels: usize, w: usize, h: usize, dpi: f32, share: f64) -> bool {
+    const TILE: usize = 24;
+    const CELLS: usize = TILE * TILE;
+    let complete = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(channels))
+        .is_some_and(|need| px.len() >= need);
+    if !complete || !matches!(channels, 1 | 3) {
+        return false;
+    }
+    let step = (dpi / 150.0).round().clamp(1.0, 16.0) as usize;
+    let side = TILE * step;
+    let (cols, rows) = (w / side, h / side);
+    // Per busy tile: brightness of the paper, and whether the rest fits.
+    let mut busy: Vec<(u8, u8, bool)> = Vec::new();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let mut cells = [0u8; CELLS];
+            for (i, cell) in cells.iter_mut().enumerate() {
+                let (x, y) = ((tx * TILE + i % TILE) * step, (ty * TILE + i / TILE) * step);
+                let mut sum = 0u32;
+                for row in y..y + step {
+                    let at = (row * w + x) * channels;
+                    let part = &px[at..at + step * channels];
+                    sum += if channels == 1 {
+                        part.iter().map(|&v| 4 * u32::from(v)).sum::<u32>()
+                    } else {
+                        // Green counts double, close enough to luma.
+                        part.as_chunks::<3>()
+                            .0
+                            .iter()
+                            .map(|&[r, g, b]| u32::from(r) + 2 * u32::from(g) + u32::from(b))
+                            .sum()
+                    };
+                }
+                *cell = (sum / (4 * step * step) as u32) as u8;
+            }
+            cells.sort_unstable();
+            // Paper is the lighter part, bar the brightest specks.
+            let (ink, paper) = (cells[CELLS / 100], cells[CELLS * 9 / 10]);
+            if paper - ink <= 50 {
+                continue;
+            }
+            let middle = (u32::from(ink) + u32::from(paper)).div_ceil(2) as u8;
+            let dark = cells.partition_point(|&v| v < middle);
+            let two_toned = (CELLS * 3 / 100..CELLS * 45 / 100).contains(&dark)
+                && separation(&cells, dark) >= 0.6;
+            busy.push((paper, cells[CELLS / 2], two_toned));
+        }
+    }
+    // Too few to tell, or a nearly empty page.
+    if busy.len() < 50 || busy.len() * 20 < cols * rows {
+        return false;
+    }
+    let mut papers: Vec<u8> = busy.iter().map(|t| t.0).collect();
+    papers.sort_unstable();
+    let paper = papers[papers.len() / 2];
+    let text = busy
+        .iter()
+        .filter(|&&(p, median, two_toned)| {
+            two_toned && p.abs_diff(paper) < 45 && u32::from(median) + 60 > u32::from(paper)
+        })
+        .count();
+    text as f64 >= share * busy.len() as f64
+}
+
+/// How much of the variance the split of sorted `cells` at `dark` explains:
+/// 1 for two pure tones, less the more there is in between.
+fn separation(cells: &[u8], dark: usize) -> f64 {
+    let sums = |part: &[u8]| {
+        part.iter().fold((0.0, 0.0), |(sum, squares), &v| {
+            let v = f64::from(v);
+            (sum + v, squares + v * v)
+        })
+    };
+    let (lower, upper) = cells.split_at(dark);
+    let ((s1, q1), (s2, q2)) = (sums(lower), sums(upper));
+    let (n1, n2) = (lower.len() as f64, upper.len() as f64);
+    let n = n1 + n2;
+    let variance = (q1 + q2) / n - ((s1 + s2) / n).powi(2);
+    if n1 == 0.0 || n2 == 0.0 || variance <= 0.0 {
+        return 0.0;
+    }
+    (n1 / n) * (n2 / n) * (s2 / n2 - s1 / n1).powi(2) / variance
 }
 
 fn is_figure_like(pixels: &[u8], channels: usize, w: u32, h: u32) -> bool {

@@ -214,7 +214,7 @@ kept. `OptimizeOptions::preset` starts from a set for one purpose instead
 | To | Set |
 |---|---|
 | leave every image's pixels alone | `with_target_dpi(0.0)` |
-| keep images sharper | a higher `with_target_dpi`; `with_figure_dpi` for charts (195 by default) |
+| keep images sharper | a higher `with_target_dpi`; `with_figure_dpi` for charts (195 by default); `with_text_dpi` for scanned pages of text (150) |
 | support readers older than PDF 1.5 | `with_pack_object_streams(false)` |
 | support readers without JBIG2 | `with_jbig2_bitonal_images(false)` |
 

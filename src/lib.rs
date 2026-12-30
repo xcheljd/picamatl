@@ -253,7 +253,12 @@ use rayon::prelude::*;
 
 use limits::Deadline;
 
-use classify::{image_is_figure_like, looks_like_line_art, mask_carries_flat_ink};
+#[cfg(test)]
+use classify::image_is_figure_like;
+use classify::{
+    image_kind, looks_like_line_art, mask_carries_flat_ink, ImageKind, TEXT_MIN_SHARE,
+    TEXT_MIN_SHARE_SETTLED,
+};
 use cmyk::{jpeg_component_count, jpeg_frame_info, plan_dct_cmyk};
 use deflate::{
     deflate_backend, deflate_level9, deflate_zopfli, inflate_capped, png_defilter, png_filter,
@@ -268,6 +273,15 @@ pub use signatures::{SignatureInfo, SignatureKind};
 /// Default target for charts and diagrams, whose lettering is hard to read at
 /// [`TARGET_DPI`]. See [`OptimizeOptions::figure_dpi`].
 const FIGURE_DPI: f32 = 195.0;
+
+/// Default target for scanned pages of text, whose small print is hard to read
+/// at [`TARGET_DPI`]. See [`OptimizeOptions::text_dpi`].
+const TEXT_DPI: f32 = 150.0;
+/// JPEG quality for them: resolution does more for small print than quality.
+const TEXT_JPEG_QUALITY: u8 = 70;
+/// Shorter side, in points, from which an image counts as a page: 4.5 inches.
+/// Keeps screenshots and clippings out.
+const TEXT_PAGE_MIN_PTS: f32 = 324.0;
 
 /// Target resolution for downsampled images, in dots per inch.
 const TARGET_DPI: f32 = 130.0;
@@ -393,6 +407,19 @@ pub struct OptimizeOptions {
     /// Default: `Some(195.0)`. `None` treats charts like any other image, as
     /// releases through 0.4.11 did by default.
     pub figure_dpi: Option<f32>,
+
+    /// Optional higher target resolution, in DPI, for scanned pages of text,
+    /// whose small print suffers first. An image counts as one if it covers
+    /// most of a page and looks like dark print on paper; see `src/classify.rs`.
+    ///
+    /// In exchange these pages are stored at JPEG quality 70, unless
+    /// `jpeg_quality` is lower, or higher than its default. At the default of
+    /// 78 that makes them about as large as with this off, and easier to read.
+    ///
+    /// Like [`figure_dpi`](OptimizeOptions::figure_dpi), it does nothing at or
+    /// below `target_dpi`. An image that looks like a chart gets `figure_dpi`.
+    /// Default: `Some(150.0)`.
+    pub text_dpi: Option<f32>,
 
     /// If true, remove the PDF's structure tree (accessibility metadata) for
     /// additional size reduction. Visually lossless; accessibility-lossy.
@@ -787,6 +814,7 @@ impl Default for OptimizeOptions {
             jpeg_quality: JPEG_QUALITY,
             dpi_margin: DPI_MARGIN,
             figure_dpi: Some(FIGURE_DPI),
+            text_dpi: Some(TEXT_DPI),
             strip_accessibility: false,
             strip_metadata: false,
             strip_private_data: false,
@@ -867,6 +895,15 @@ impl OptimizeOptions {
     #[must_use]
     pub fn with_figure_dpi(mut self, dpi: f32) -> Self {
         self.figure_dpi = (dpi.is_finite() && dpi > 0.0).then_some(dpi);
+        self
+    }
+
+    /// Set the target resolution in DPI for scanned pages of text. See the
+    /// [`text_dpi`](OptimizeOptions::text_dpi) field docs. A non-finite or
+    /// non-positive `dpi` means "off".
+    #[must_use]
+    pub fn with_text_dpi(mut self, dpi: f32) -> Self {
+        self.text_dpi = (dpi.is_finite() && dpi > 0.0).then_some(dpi);
         self
     }
 
@@ -1449,7 +1486,7 @@ fn plan_replacement(
     doc: &Document,
     id: ObjectId,
     rendered: (f32, f32),
-    options: OptimizeOptions,
+    mut options: OptimizeOptions,
 ) -> Option<Replacement> {
     let (rendered_w_pts, rendered_h_pts) = rendered;
     // The finiteness half matters as much as the sign: a content stream whose
@@ -1611,18 +1648,40 @@ fn plan_replacement(
         .and_then(geometry_at)
         .is_some_and(|(w, h, _)| w.abs_diff(px_w) <= 1 && h.abs_diff(px_h) <= 1);
     let mut decoded = None;
-    let mut promote = options
-        .figure_dpi
-        .is_some_and(|fig_dpi| fig_dpi > target_dpi)
-        && over_resolution;
-    if promote && !at_figure_size {
-        (promote, decoded) = image_is_figure_like(doc, stream, &class, px_w, px_h);
+    // `--text-dpi` works the same way for scanned pages of text. No shortcut
+    // for an image already at that size: 150 DPI is a common scan setting, for
+    // photographs too.
+    let figure_dpi = options.figure_dpi.filter(|&dpi| dpi > target_dpi);
+    let text_dpi = options
+        .text_dpi
+        .filter(|&dpi| dpi > target_dpi && rendered_w_pts.min(rendered_h_pts) >= TEXT_PAGE_MIN_PTS);
+    let mut kind = ImageKind::Other;
+    if over_resolution && figure_dpi.is_some() && at_figure_size {
+        kind = ImageKind::Figure;
+    } else if over_resolution && (figure_dpi.is_some() || text_dpi.is_some()) {
+        let text = text_dpi.map(|dpi| {
+            let settled = geometry_at(dpi)
+                .is_some_and(|(w, h, _)| w.abs_diff(px_w) <= 1 && h.abs_diff(px_h) <= 1);
+            let share = if settled {
+                TEXT_MIN_SHARE_SETTLED
+            } else {
+                TEXT_MIN_SHARE
+            };
+            (eff_dpi_w.max(eff_dpi_h), share)
+        });
+        let figures = figure_dpi.is_some();
+        (kind, decoded) = image_kind(doc, stream, &class, px_w, px_h, figures, text);
     }
-    if promote {
-        // `promote` is only true when `figure_dpi` is `Some`; `??` declines
-        // rather than panicking if that ever stops holding, matching the
-        // "any doubt leaves the image untouched" contract.
-        let (w, h, over) = geometry_at(options.figure_dpi?)?;
+    if kind == ImageKind::Text && options.jpeg_quality <= JPEG_QUALITY {
+        options.jpeg_quality = options.jpeg_quality.min(TEXT_JPEG_QUALITY);
+    }
+    let raised = match kind {
+        ImageKind::Figure => figure_dpi,
+        ImageKind::Text => text_dpi,
+        ImageKind::Other => None,
+    };
+    if let Some(dpi) = raised {
+        let (w, h, over) = geometry_at(dpi)?;
         target_w = w;
         target_h = h;
         over_resolution = over;

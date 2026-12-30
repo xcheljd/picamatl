@@ -142,6 +142,12 @@ struct Cli {
         OptimizeOptions::default().figure_dpi.unwrap_or(0.0)))]
     figure_dpi: Option<f32>,
 
+    #[arg(long, value_name = "DPI", help = with_default(
+        "Higher target DPI for scanned pages of text; only acts above a positive \
+         --target-dpi; 0 disables",
+        OptimizeOptions::default().text_dpi.unwrap_or(0.0)))]
+    text_dpi: Option<f32>,
+
     /// Strip the accessibility structure tree (accessibility-lossy)
     #[arg(long, overrides_with = "no_strip_accessibility")]
     strip_accessibility: bool,
@@ -349,6 +355,7 @@ fn options_from(cli: &Cli) -> OptimizeOptions {
         .with_jpeg_quality(cli.jpeg_quality.unwrap_or(d.jpeg_quality))
         .with_dpi_margin(cli.dpi_margin.unwrap_or(d.dpi_margin))
         .with_figure_dpi(cli.figure_dpi.or(d.figure_dpi).unwrap_or(0.0))
+        .with_text_dpi(cli.text_dpi.or(d.text_dpi).unwrap_or(0.0))
         .with_strip_accessibility(resolve(
             cli.strip_accessibility,
             cli.no_strip_accessibility,
@@ -870,10 +877,13 @@ mod tests {
             "email",
             "--figure-dpi",
             "0",
+            "--text-dpi",
+            "0",
         ]);
         assert_eq!(mixed.jpeg_quality, 78);
         assert!(!mixed.allow_lossy_reencode);
         assert_eq!(mixed.figure_dpi, None);
+        assert_eq!(mixed.text_dpi, None);
         assert_eq!(mixed.target_dpi, 110.0);
         assert!(mixed.strip_private_data);
     }

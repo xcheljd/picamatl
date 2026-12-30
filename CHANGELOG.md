@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--text-dpi`, and `with_text_dpi` in the library: the target resolution for
+  scanned pages of text.
+
+### Changed
+
+- **Small print in scans stays readable.** Scanned pages of text now keep 150
+  DPI at JPEG quality 70. Before, they went down to 130 DPI at quality 78 by
+  default, and to 110 DPI with `--preset email`. The default stays about as
+  large; with `email`, such pages are about 50% larger than in 0.4.12.
+  `--text-dpi 0` restores the old behaviour.
+
 ## [0.4.12] - 2026-12-29
 
 ### Added

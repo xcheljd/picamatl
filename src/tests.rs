@@ -7108,3 +7108,87 @@ fn a_chart_with_a_palette_and_no_mask_is_left_alone() {
     let pdf = wrap_image_pdf(&mut doc, id, 100);
     assert_eq!(image_dims(&optimize(&pdf)), (400, 400));
 }
+
+/// A scan of print: words of dark strokes in lines on slightly noisy paper.
+/// `scale` is the scan resolution in units of 150 DPI.
+fn text_page_pixels(px_w: u32, px_h: u32, scale: u32) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_u32;
+    let mut out = Vec::with_capacity((px_w * px_h) as usize);
+    for y in 0..px_h {
+        for x in 0..px_w {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let (cx, cy) = (x / scale, y / scale);
+            let line = cy % 20 < 11;
+            let word = cx % 37 < 31;
+            // Uprights, and crossbars that differ from letter to letter.
+            let letter = (cx / 6 + cy / 20 * 7) % 5;
+            let stroke = cx % 6 < 2 || (cx % 6 < 4 && cy % 20 == letter * 2);
+            let ink = line && word && stroke;
+            let tone = if ink { 50 } else { 225 };
+            out.push((tone + (state >> 29)) as u8);
+        }
+    }
+    out
+}
+
+/// A gray JPEG drawn `w_pts` wide on the page.
+fn gray_jpeg_pdf(pixels: &[u8], px_w: u32, px_h: u32, w_pts: i64, quality: u8) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
+        .encode(pixels, px_w, px_h, image::ExtendedColorType::L8)
+        .unwrap();
+    let mut doc = Document::with_version("1.5");
+    let id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => px_w as i64, "Height" => px_h as i64,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            "Filter" => "DCTDecode",
+        },
+        jpeg,
+    ));
+    wrap_image_pdf(&mut doc, id, w_pts)
+}
+
+#[test]
+fn scanned_text_pages_keep_their_small_print() {
+    // 1500 px on 360 points: a page scanned at 300 DPI.
+    let page = text_page_pixels(1500, 1500, 2);
+    let pdf = gray_jpeg_pdf(&page, 1500, 1500, 360, 85);
+    let default = OptimizeOptions::default();
+    let email = OptimizeOptions::preset(crate::Preset::Email);
+    for options in [default, email] {
+        let out = optimize_with_options(&pdf, options);
+        assert_eq!(image_dims(&out), (750, 750), "150 DPI");
+        assert_eq!(optimize_with_options(&out, options), out, "and stay there");
+    }
+    let off = |options: OptimizeOptions| image_dims(&optimize_with_options(&pdf, options));
+    assert_eq!(off(default.with_text_dpi(0.0)), (650, 650));
+    assert_eq!(off(email.with_text_dpi(0.0)), (550, 550));
+    // Not a target below the ordinary one.
+    assert_eq!(off(default.with_target_dpi(200.0)), (1000, 1000));
+
+    // Quality 70 in place of the default 78, but a higher one asked for holds.
+    let size = |quality| optimize_with_options(&pdf, default.with_jpeg_quality(quality)).len();
+    assert_eq!(size(78), size(70));
+    assert!(size(60) < size(70) && size(70) < size(90));
+}
+
+#[test]
+fn only_whole_pages_of_text_get_the_text_target() {
+    let default = OptimizeOptions::default();
+    // The same print, 4 inches wide: a clipping or a screenshot.
+    let page = text_page_pixels(1200, 1200, 2);
+    let pdf = gray_jpeg_pdf(&page, 1200, 1200, 288, 85);
+    assert_eq!(image_dims(&optimize(&pdf)), (520, 520));
+    // A photograph the size of a page, also when it was scanned at exactly the
+    // text target.
+    for px in [1500, 750] {
+        let photo = gray_jpeg_pdf(&photo_pixels(px, px, 1), px, px, 360, 85);
+        let without = optimize_with_options(&photo, default.with_text_dpi(0.0));
+        assert_eq!(optimize(&photo), without);
+        assert_eq!(image_dims(&without), (650, 650));
+    }
+}

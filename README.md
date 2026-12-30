@@ -280,6 +280,14 @@ for a 374 KB file (89%) and 240 KB from a 2.2 MB paper. `--strip-private-data`
 It is pixel-identical — verified page by page — but the producing application
 loses its round trip, so it is opt-in.
 
+**Scanned pages of text keep a higher DPI too.** `--text-dpi <DPI>` (library:
+`.with_text_dpi(150.0)`, **150 by default**) applies to images that cover most
+of a page and look like dark print on paper. In exchange they are stored at
+JPEG quality 70, or lower if you ask for it; a `--jpeg-quality` above 78 holds
+for them as well. Text recognition on six test scans with tiny print got 93% of
+the words right at 130 DPI and quality 78, 95% at 150 DPI and quality 70, at
+about the same size. `--text-dpi 0` turns it off.
+
 **Figures keep a higher DPI than photos.** `--figure-dpi <DPI>`
 (library: `.with_figure_dpi(195.0)`, **195 by default**, off through 0.4.11) is
 a *quality knob*, not a consent tier: images that a cheap pixel-statistic heuristic classifies as
@@ -377,6 +385,7 @@ set of options for one purpose:
 | For | sending; photos look softer | reading on a screen | paper; larger files | leaving images alone; largest files |
 | Photos | 110 DPI, quality 70 | 130 DPI, quality 78 | 300 DPI, quality 90 | unchanged |
 | Charts with lettering | 195 DPI | 195 DPI | 300 DPI | unchanged |
+| Scanned pages of text | 150 DPI, quality 70 | 150 DPI, quality 70 | 300 DPI, quality 90 | unchanged |
 | Graphics may become JPEG | yes | no | no | no |
 | Private data of design programs | removed | kept | kept | kept |
 | Type 1 fonts converted, extra lossless image options | yes | no | yes | yes |

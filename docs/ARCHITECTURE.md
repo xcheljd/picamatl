@@ -324,7 +324,7 @@ of `lib.rs` are in `tests.rs`.
 | `src/encodings.rs` | ~0.9K | Font encoding tables, generated mechanically from ISO 32000-1 Annex D.1/D.2 plus Adobe's BSD-3-Clause Adobe Glyph List, cross-checked against Python's `cp1252`/`mac_roman` (provenance in the module header) |
 | `src/cffmerge.rs` | ~0.8K | Type1C same-family union merges |
 | `src/truetype.rs` | ~0.8K | TrueType subset cmap synthesis |
-| `src/classify.rs` | ~0.7K | Line-art guard, the `--figure-dpi` figure classifier and the flat-ink mask test (D-M4), with their tuning constants |
+| `src/classify.rs` | ~0.7K | Line-art guard, the `--figure-dpi` figure classifier, the `--text-dpi` page classifier and the flat-ink mask test (D-M4), with their tuning constants |
 | `src/legacy.rs` | ~0.7K | Legacy-filter → Flate transcode: chain/parms rules, strict ASCII85/ASCIIHex/RunLength decoders |
 | `src/main.rs` | ~0.8K | CLI (every flag maps 1:1 to an `OptimizeOptions` builder method) and the atomic `--force` write |
 | `src/ccitt.rs` | ~0.6K | Strict CCITT G4 (T.6) decoder with `/EncodedByteAlign` support: own 2D line coding and bit positioning over the `fax` code tables (plus a fuzzing/test-only byte-aligned encoder) |
@@ -354,6 +354,13 @@ they are one pipeline, and the pass ordering above is the reason.
   P-M1 (shared-mask refcount guard — a
   shared mask is never resized). The mask always follows the base's target
   geometry.
+- **`--text-dpi`** (2026-12-30): scanned pages of text get 150 DPI at quality
+  70. Classifier: tiles of 24 px at about 150 DPI; of those with contrast, 80%
+  must be two-toned, mostly paper, and on paper of the page's brightness (70%
+  for an image already at the target, so a second run agrees with the first).
+  Text pages of the test scans score 0.82 and up. Only images at least 4.5
+  inches on the shorter side count, which keeps screenshots out. A figure
+  takes precedence. CMYK images are never text.
 - **`--figure-dpi`** (2026-08-26): heuristic text/chart-aware DPI. Classifier:
   `background ∈ [0.25, 0.75) && edges ≥ 0.10` on full-resolution decoded
   pixels (three decode routes: RGB JPEG / CMYK JPEG / Flate). Promotes figure-
@@ -377,6 +384,7 @@ they are one pipeline, and the pass ordering above is the reason.
 | Level | Flag | What it allows |
 |---|---|---|
 | Defaults (visually faithful) | — | dedup, re-deflate, Huffman re-table, subset fonts, ObjStm packing, JPEG/Flate downsample-at-target (encoding class preserved), CCITT → lossless JBIG2 (samples preserved; opt out with `--no-jbig2-bitonal-images` for readers without JBIG2) |
+| Quality knob | `--text-dpi` | higher target for scanned pages of text, at quality 70; 150 by default |
 | Quality knob | `--figure-dpi` | higher target for figure-like images (never lossier); 195 by default |
 | Presets | `--preset` | `email` accepts the lossy level and strips private data; `print` and `full-quality` stay within the defaults plus lossless opt-ins (`OptimizeOptions::preset`) |
 | Lossy | `--allow-lossy` | Flate photos → JPEG (line-art auto-declined), JPX → DCT, CMYK requant |
