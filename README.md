@@ -438,8 +438,8 @@ check the exit code too.
 
 ## Measured results
 
-All sizes in this section were measured on 2026-12-29 with a release build of
-`befc8c7` and Ghostscript 10.08.1. The page-render comparisons
+All sizes in this section were measured on 2026-12-30 with a release build of
+`aa231e3` and Ghostscript 10.08.1. The page-render comparisons
 are those of 0.4.8, whose default output for the files compared is
 byte-identical.
 Timings come from a 16-core desktop in normal use, so expect them to vary by
@@ -602,7 +602,7 @@ picamatl makes only with consent.
 The differentiators are the CTM-aware placement analysis, the fail-safe
 contract, and the license.
 
-### Five-document public corpus — full matrix (2026-12-29, `befc8c7`)
+### Five-document public corpus — full matrix (2026-12-30, `aa231e3`)
 
 A five-file public corpus covering a 756-page technical spec, an arXiv paper,
 a 126-page IRS tax guide, an SSD framework document, and a tiny synthetic
@@ -705,7 +705,7 @@ Findings from this sweep:
   provenance unless explicitly stripped, and preserves accessibility by
   default.
 
-### Sixteen-document consolidated matrix (2026-12-29, `befc8c7`)
+### Sixteen-document consolidated matrix (2026-12-30, `aa231e3`)
 
 The full corpus — both earlier sweeps plus the XFA fixtures added with
 `--flatten-forms`. Kitchen sink now includes `--strip-private-data`

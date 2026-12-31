@@ -38,6 +38,7 @@ Feature roadmap. Last revised: 2026-12-27.
 - v0.4.6 to v0.4.8 — three rounds of audit fixes: memory and time limits for
   crafted files, edited and damaged files, signatures, XFA forms and partly
   encrypted files. lopdf 0.48, which keeps numbers at double precision.
+- v0.4.13 — small print in scans stays readable.
 - v0.4.12 — presets, and charts that stay sharp by default.
 - v0.4.11 — `--json`, `--time-limit`, and font and form fixes.
 - v0.4.10 — a round of fixes: lost stream data, strip options, file safety,

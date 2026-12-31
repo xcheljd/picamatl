@@ -221,3 +221,11 @@ Presets over the 32 local files (176,457,911 bytes): `email` 50.7%, defaults
 54.7%, `print` 65.2%, `full-quality` 70.3%. Over 1,134 pdf.js files
 (156,489,670 bytes): 57.6%, 67.2%, 70.7% and 71.8%. NASA: 3,224,964,
 5,258,758, 11,054,725 and 15,587,907 bytes.
+
+## Refresh of 2026-12-30, text scans (`aa231e3`)
+
+Every size lane again: no picamatl size in the README tables changed. The
+presets over the local and pdf.js files are the same to 0.1%. Word counts for
+`--text-dpi` are from Tesseract (tessdata_fast) at 300 DPI, on six scans made
+from pages of irs-1040gi and irs-w2: 96.9% right in the originals, 92.9% with
+0.4.12 defaults, 87.4% with its `email`, 94.6% now with either.
